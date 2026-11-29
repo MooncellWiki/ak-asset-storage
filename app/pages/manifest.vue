@@ -102,7 +102,7 @@
           <AsIcon name="download" :size="16" />下载 bundle
         </button>
       </template>
-      <PaneNote v-if="loading && !detail"
+      <PaneNote v-if="!detail && (loading || (current && !siblings))"
         ><AkSkeleton text :repeat="3"
       /></PaneNote>
       <KvList v-else-if="detail">
@@ -144,10 +144,23 @@
           <span class="manifest-mono">{{ listingTitle }}</span>
         </h2>
       </template>
-      <template v-if="listing" #head-end>
+      <template v-if="listing && failedDir == null" #head-end>
         <span class="manifest-dim">{{ formatCount(listing.length) }} 项</span>
       </template>
-      <PaneNote v-if="!listing"><AkSkeleton text :repeat="6" /></PaneNote>
+      <PaneNote v-if="failedDir != null">
+        目录加载失败
+        <button
+          type="button"
+          class="ak-btn ak-btn--sm"
+          @click="tree.load(failedDir)"
+        >
+          重试
+        </button>
+      </PaneNote>
+      <PaneNote v-else-if="path && siblings && !selected"
+        >找不到这个路径</PaneNote
+      >
+      <PaneNote v-else-if="!listing"><AkSkeleton text :repeat="6" /></PaneNote>
       <PaneNote v-else-if="listing.length === 0">空目录</PaneNote>
       <table v-else class="ak-table ak-table--compact">
         <tbody>
@@ -282,49 +295,55 @@ const tree = useLazyTree(fetchChildren);
 const roots = computed(() => tree.childrenOf(""));
 
 // ── selected asset / directory ──
+const parent = computed(() => parentPath(path.value));
+const siblings = computed(() => tree.childrenOf(parent.value));
+const selected = computed(() => {
+  const p = path.value;
+  return p ? siblings.value?.find((node) => node.path === p) : undefined;
+});
+const listingDir = computed(() =>
+  selected.value?.nodeType === "file" ? parent.value : path.value,
+);
+const listing = computed(() => tree.childrenOf(listingDir.value));
+const failedDir = computed(() =>
+  [parent.value, listingDir.value].find(tree.failed),
+);
 const detail = shallowRef<AssetDetail>();
-const listing = shallowRef<TreeNode[]>();
-const listingDir = ref("");
 const loading = ref(false);
+
 watch(
   [() => current.value?.id, path],
-  async ([id, p], [previousId], onCleanup) => {
+  ([id, p], [previousId]) => {
     if (id !== previousId) tree.reset();
-    detail.value = undefined;
-    listing.value = undefined;
-    loading.value = id != null;
     if (id == null) return;
+    void tree.load(parent.value);
+    if (p) void tree.reveal(p);
+  },
+  { immediate: true },
+);
 
+watch(
+  [() => current.value?.id, selected],
+  async ([id, node], _, onCleanup) => {
+    detail.value = undefined;
+    loading.value = false;
+    if (id == null || !node) return;
+    if (node.isDir) void tree.load(node.path);
+    if (node.nodeType === "directory") return;
+
+    loading.value = true;
     const controller = new AbortController();
     const { signal } = controller;
     onCleanup(() => controller.abort());
-
-    if (p) void tree.reveal(p);
-    const parent = parentPath(p);
-    const siblings = await tree.load(parent);
+    const info = await client
+      .GET("/api/v1/manifest/{version_id}/detail", {
+        params: { path: { version_id: id }, query: { asset_name: node.path } },
+        signal,
+      })
+      .then(({ data }) => data)
+      .catch(() => undefined);
     if (signal.aborted) return;
-
-    // The parent listing also identifies the node when opening a direct link.
-    const nodeType = p
-      ? siblings.find((node) => node.path === p)?.nodeType
-      : undefined;
-    const [children, found] = await Promise.all([
-      nodeType === "directory" || nodeType === "both" ? tree.load(p) : [],
-      nodeType === "file" || nodeType === "both"
-        ? client
-            .GET("/api/v1/manifest/{version_id}/detail", {
-              params: { path: { version_id: id }, query: { asset_name: p } },
-              signal,
-            })
-            .then(({ data }) => data)
-            .catch(() => undefined)
-        : undefined,
-    ]);
-    if (signal.aborted) return;
-
-    detail.value = found;
-    listingDir.value = nodeType === "file" ? parent : p;
-    listing.value = !p || nodeType === "file" ? siblings : children;
+    detail.value = info;
     loading.value = false;
   },
   { immediate: true },
