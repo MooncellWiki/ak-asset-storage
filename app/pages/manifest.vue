@@ -102,7 +102,7 @@
           <AsIcon name="download" :size="16" />下载 bundle
         </button>
       </template>
-      <PaneNote v-if="loading && !detail"
+      <PaneNote v-if="!detail && (loading || (current && !siblings))"
         ><AkSkeleton text :repeat="3"
       /></PaneNote>
       <KvList v-else-if="detail">
@@ -144,10 +144,23 @@
           <span class="manifest-mono">{{ listingTitle }}</span>
         </h2>
       </template>
-      <template v-if="listing" #head-end>
+      <template v-if="listing && failedDir == null" #head-end>
         <span class="manifest-dim">{{ formatCount(listing.length) }} 项</span>
       </template>
-      <PaneNote v-if="!listing"><AkSkeleton text :repeat="6" /></PaneNote>
+      <PaneNote v-if="failedDir != null">
+        目录加载失败
+        <button
+          type="button"
+          class="ak-btn ak-btn--sm"
+          @click="tree.load(failedDir)"
+        >
+          重试
+        </button>
+      </PaneNote>
+      <PaneNote v-else-if="path && siblings && !selected"
+        >找不到这个路径</PaneNote
+      >
+      <PaneNote v-else-if="!listing"><AkSkeleton text :repeat="6" /></PaneNote>
       <PaneNote v-else-if="listing.length === 0">空目录</PaneNote>
       <table v-else class="ak-table ak-table--compact">
         <tbody>
@@ -214,6 +227,7 @@ import type { PathSegment } from "~/components/PathBar.vue";
 import type { TreeNode } from "~/components/tree/model";
 
 type ManifestNode = components["schemas"]["ManifestNode"];
+type ManifestTreeNode = TreeNode & Pick<ManifestNode, "nodeType">;
 type AssetDetail = components["schemas"]["AssetMappingDetails"];
 
 const route = useRoute();
@@ -259,15 +273,16 @@ const versionId = computed({
 });
 
 // ── tree, loaded one directory at a time ──
-function toNode(n: ManifestNode): TreeNode {
+function toNode(n: ManifestNode): ManifestTreeNode {
   return {
     name: n.name,
     path: n.path,
+    nodeType: n.nodeType,
     isDir: n.nodeType !== "file",
     icon: n.nodeType === "file" ? "file" : "folder",
   };
 }
-async function fetchChildren(dir: string): Promise<TreeNode[]> {
+async function fetchChildren(dir: string): Promise<ManifestTreeNode[]> {
   const id = current.value?.id;
   if (id == null) return [];
   const { data } = await client.GET("/api/v1/manifest/{version_id}/children", {
@@ -278,55 +293,58 @@ async function fetchChildren(dir: string): Promise<TreeNode[]> {
 }
 const tree = useLazyTree(fetchChildren);
 const roots = computed(() => tree.childrenOf(""));
+
+// ── selected asset / directory ──
+const parent = computed(() => parentPath(path.value));
+const siblings = computed(() => tree.childrenOf(parent.value));
+const selected = computed(() => {
+  const p = path.value;
+  return p ? siblings.value?.find((node) => node.path === p) : undefined;
+});
+const listingDir = computed(() =>
+  selected.value?.nodeType === "file" ? parent.value : path.value,
+);
+const listing = computed(() => tree.childrenOf(listingDir.value));
+const failedDir = computed(() =>
+  [parent.value, listingDir.value].find(tree.failed),
+);
+const detail = shallowRef<AssetDetail>();
+const loading = ref(false);
+
 watch(
-  () => current.value?.id,
-  (id) => {
-    tree.reset();
+  [() => current.value?.id, path],
+  ([id, p], [previousId]) => {
+    if (id !== previousId) tree.reset();
     if (id == null) return;
-    void tree.load("");
-    if (path.value) void tree.reveal(path.value);
+    void tree.load(parent.value);
+    if (p) void tree.reveal(p);
   },
   { immediate: true },
 );
-watch(path, (p) => {
-  if (p && current.value) void tree.reveal(p);
-});
 
-// ── selected asset / directory ──
-const detail = shallowRef<AssetDetail>();
-const listing = shallowRef<TreeNode[]>();
-const listingDir = ref("");
-const loading = ref(false);
-let request = 0;
 watch(
-  [() => current.value?.id, path],
-  async ([id, p]) => {
-    const seq = ++request;
+  [() => current.value?.id, selected],
+  async ([id, node], _, onCleanup) => {
     detail.value = undefined;
-    listing.value = undefined;
-    if (id == null) return;
+    loading.value = false;
+    if (id == null || !node) return;
+    if (node.isDir) void tree.load(node.path);
+    if (node.nodeType === "directory") return;
+
     loading.value = true;
-    const detailRequest = p
-      ? client
-          .GET("/api/v1/manifest/{version_id}/detail", {
-            params: { path: { version_id: id }, query: { asset_name: p } },
-          })
-          .then(({ data }) => data)
-          .catch(() => undefined)
-      : Promise.resolve(undefined);
-    const children = await tree.load(p);
-    const found = await detailRequest;
-    if (seq !== request) return;
-    detail.value = found;
-    // A directory lists its own children; an asset lists its siblings.
-    if (children.length > 0 || !found) {
-      listing.value = children;
-      listingDir.value = p;
-    } else {
-      listingDir.value = parentPath(p);
-      listing.value = await tree.load(listingDir.value);
-    }
-    if (seq === request) loading.value = false;
+    const controller = new AbortController();
+    const { signal } = controller;
+    onCleanup(() => controller.abort());
+    const info = await client
+      .GET("/api/v1/manifest/{version_id}/detail", {
+        params: { path: { version_id: id }, query: { asset_name: node.path } },
+        signal,
+      })
+      .then(({ data }) => data)
+      .catch(() => undefined);
+    if (signal.aborted) return;
+    detail.value = info;
+    loading.value = false;
   },
   { immediate: true },
 );
