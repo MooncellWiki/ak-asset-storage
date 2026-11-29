@@ -82,6 +82,10 @@ asset_url = "https://ak.hycdn.cn/assetbundle/official/Android/assets"
 conf_url = "https://ak-conf.hypergryph.com/config/prod/official/Android"
 ```
 
+`GET /api/v1/version` returns Android releases from oldest to newest. A
+historical import can have a higher ID than the current release. Keep the
+response order when selecting the latest release. [Historical imports](DEVELOPMENT.md#补录历史资源版本)
+
 ### PC launcher archive
 
 PC tracking is opt-in. Add the following section to the worker's TOML config

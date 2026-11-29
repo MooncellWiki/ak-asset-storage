@@ -17,6 +17,7 @@ pub async fn execute(
     csv_path: &Path,
     concurrent: usize,
     backfill: bool,
+    before_version_id: Option<i32>,
 ) -> AppResult<()> {
     info!("Starting database seed...");
     let content = fs::read_to_string(csv_path)?;
@@ -67,20 +68,21 @@ pub async fn execute(
         concurrent,
     };
 
-    for remote in versions {
-        info!(
-            "Importing version: {}-{}",
-            remote.client_version, remote.res_version
-        );
-        if backfill {
-            if let Some(id) = version_check.prepare_backfill(&remote).await? {
-                download.manual_download(Some(id)).await?;
-            }
-        } else {
+    if backfill {
+        for id in version_check
+            .prepare_backfill(&versions, before_version_id)
+            .await?
+        {
+            download.manual_download(Some(id)).await?;
+        }
+    } else {
+        for remote in versions {
+            info!(
+                "Importing version: {}-{}",
+                remote.client_version, remote.res_version
+            );
             version_check.check_and_save(remote).await?;
         }
-    }
-    if !backfill {
         while download.perform_download().await? {}
     }
 

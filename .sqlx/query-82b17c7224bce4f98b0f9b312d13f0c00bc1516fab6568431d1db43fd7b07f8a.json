@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO bundles (path, version, file) VALUES ($1, $2, $3)\n             ON CONFLICT (path, version, file) DO UPDATE SET path = EXCLUDED.path RETURNING id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "bundles",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Varchar",
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "82b17c7224bce4f98b0f9b312d13f0c00bc1516fab6568431d1db43fd7b07f8a"
+}

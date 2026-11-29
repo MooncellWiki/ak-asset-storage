@@ -1,4 +1,7 @@
-use crate::{AppError, AppResult, database::Database};
+use crate::{
+    AppError, AppResult,
+    database::{Database, db_error},
+};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use utoipa::ToSchema;
@@ -350,8 +353,4 @@ impl LauncherBlobJob {
         ).execute(self.database.pool()).await.map_err(db_error)?;
         Ok(())
     }
-}
-
-fn db_error(err: sqlx::Error) -> AppError {
-    AppError::ExternalService(err.into())
 }

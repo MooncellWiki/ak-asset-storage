@@ -1,4 +1,6 @@
-use crate::support::{self, BundleDetails, TestEnv, VersionDetails, VersionSummary};
+use crate::support::{
+    self, BundleDetails, BundleListResponse, TestEnv, VersionDetails, VersionSummary,
+};
 use ak_asset_storage::database::row::{AssetMappingStatus, VersionRow};
 use std::{collections::HashMap, fs};
 
@@ -87,6 +89,18 @@ async fn backfills_an_older_version_in_release_order() {
     let older = &env.fixture.versions[0];
     let newer = &env.fixture.versions[1];
     let csv = env.runtime_dir().join("versions.csv");
+    // Already archived in this order, even though its resource timestamp is later.
+    let first_id = database
+        .create_version(VersionRow {
+            id: None,
+            res: "29-01-01-00-00-00-000001".into(),
+            client: "0.7".into(),
+            is_ready: true,
+            asset_mapping_status: AssetMappingStatus::Pending,
+            hot_update_list: r#"{"abInfos":[]}"#.into(),
+        })
+        .await
+        .unwrap();
 
     fs::write(
         &csv,
@@ -113,6 +127,8 @@ async fn backfills_an_older_version_in_release_order() {
         })
         .await
         .unwrap();
+    let (_, first_page): (_, BundleListResponse) =
+        env.get_json("/api/v1/bundle?path=.ab&limit=2").await;
 
     fs::write(
         &csv,
@@ -122,7 +138,7 @@ async fn backfills_an_older_version_in_release_order() {
     for _ in 0..2 {
         let status = env
             .seed_command(&csv)
-            .arg("--backfill")
+            .args(["--backfill", "--before-version-id", &latest_id.to_string()])
             .status()
             .await
             .unwrap();
@@ -131,9 +147,10 @@ async fn backfills_an_older_version_in_release_order() {
 
     let (status, versions): (_, Vec<VersionSummary>) = env.get_json("/api/v1/version").await;
     assert_eq!(status, axum::http::StatusCode::OK);
-    let [pending, historical, latest] = versions.as_slice() else {
-        panic!("expected exactly three versions: {versions:?}");
+    let [first, historical, latest, pending] = versions.as_slice() else {
+        panic!("expected exactly four versions: {versions:?}");
     };
+    assert_eq!(first.id, first_id);
     assert_eq!(pending.id, pending_id);
     assert!(!pending.is_ready);
     assert_eq!(historical.res_version, older.res_version);
@@ -149,7 +166,7 @@ async fn backfills_an_older_version_in_release_order() {
     }
     assert_eq!(
         database.get_latest_version().await.unwrap().unwrap().id,
-        Some(latest_id)
+        Some(pending_id)
     );
     assert_eq!(
         database
@@ -161,8 +178,18 @@ async fn backfills_an_older_version_in_release_order() {
         Some(latest_id)
     );
 
+    assert_bundle_pages_after_backfill(&env, [(latest, newer), (historical, older)], first_page)
+        .await;
+    env.shutdown().await;
+}
+
+async fn assert_bundle_pages_after_backfill(
+    env: &TestEnv,
+    versions: [(&VersionSummary, &support::FixtureVersion); 2],
+    first_page: BundleListResponse,
+) {
     let bundles = env.get_all_bundle_pages("path=.ab").await;
-    let expected = [(latest, newer), (historical, older)]
+    let expected = versions
         .into_iter()
         .flat_map(|(version, fixture)| {
             fixture
@@ -176,6 +203,30 @@ async fn backfills_an_older_version_in_release_order() {
         .map(|bundle| (bundle.version_id, bundle.path.as_str()))
         .collect::<Vec<_>>();
     assert_eq!(actual, expected);
-
-    env.shutdown().await;
+    let cursor = first_page.next_cursor.unwrap();
+    let (_, continued): (_, BundleListResponse) = env
+        .get_json(&format!(
+            "/api/v1/bundle?path=.ab&limit=200&cursor={cursor}"
+        ))
+        .await;
+    let resumed: Vec<_> = first_page
+        .bundles
+        .iter()
+        .chain(&continued.bundles)
+        .map(|b| b.id)
+        .collect();
+    assert_eq!(resumed, bundles.iter().map(|b| b.id).collect::<Vec<_>>());
+    let file = &bundles[0];
+    let expected: Vec<_> = bundles
+        .iter()
+        .filter(|b| b.file_id == file.file_id)
+        .map(|b| b.id)
+        .collect();
+    for filter in [
+        format!("file={}", file.file_id),
+        format!("hash={}", file.file_hash),
+    ] {
+        let page = env.get_all_bundle_pages(&filter).await;
+        assert_eq!(page.iter().map(|b| b.id).collect::<Vec<_>>(), expected);
+    }
 }

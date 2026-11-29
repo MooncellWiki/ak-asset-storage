@@ -229,15 +229,16 @@ impl AssetDownloadService {
         }
 
         let storage_path = format!("/{}/{}/{}", &sha[..2], &sha[2..4], &sha[4..]);
-        self.storage.upload(&storage_path, &bytes).await?;
-
         let file = FileRow {
             id: None,
             hash: sha,
             size: i32::try_from(bytes.len()).context("Failed to convert file size to i32")?,
         };
 
-        let file_id = self.database.create_file(file).await?;
+        let file_id = self
+            .database
+            .archive_file(file, self.storage.upload(&storage_path, &bytes))
+            .await?;
         debug!("sync file {} finished", path);
         Ok(file_id)
     }

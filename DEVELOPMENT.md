@@ -110,15 +110,17 @@ ak-asset-job-dev` 查看事件,先补建账号;无需扩大 launcher 的 RBAC �
 
 ### 补录历史资源版本
 
-准备无表头的 CSV，每行写 `res_version,client_version`。建议按资源版本时间从早到晚填写，以便下载时复用较早版本的 bundle。`[ak].asset_url` 要指向能提供这些版本的 `hot_update_list.json` 和 bundle 的 CDN 或归档。
+准备无表头的 CSV，每行写 `res_version,client_version`。每份 CSV 对应一段连续的发布历史，从旧到新填写。`[ak].asset_url` 要指向能提供这些版本的 `hot_update_list.json` 和 bundle 的 CDN 或归档。命令会先把新增版本的清单暂存在系统临时目录，较大的批次可通过 `TMPDIR` 指定空间充足的目录。
 
-暂停同库的 worker，使用已应用迁移的数据库运行：
+先部署数据库迁移、新 backend 和新 worker，并更新按发布顺序读取版本列表的 Ptilopsis Bot。在两个已有版本之间补录时，用后一版的固定 ID 指定插入位置。下例将整批插在 ID 32 前面。
 
 ```bash
-ak-asset-storage seed --config config.toml --csv-path history.csv --backfill
+ak-asset-storage seed --config config.toml --csv-path history.csv --backfill --before-version-id 32
 ```
 
-命令只下载 CSV 中尚未完成的版本。下载中断后，用同一份 CSV 重跑即可继续。确认补录完成后恢复 worker。版本列表按资源版本号的时间前缀排序，通过 ID 查询的链接继续有效。
+省略 `--before-version-id` 会把整批插到当前最早版本之前。已有记录保留位置。新记录与后续版本的 `sort_id` 在同一事务中更新。`GET /api/v1/version` 按发布顺序从旧到新返回，ID 始终用于查询、外键和分页游标。
+
+命令只下载 CSV 中尚未完成的版本。历史归档缺包时，命令以非零状态退出，worker 可以继续下载线上新版本。补齐归档后，用同一份 CSV 和同一插入位置重跑即可续传。
 
 命令只归档原始 bundle。需要历史 gamedata 时，在单独的 Torappu 存储目录解包，避免改动线上 `gamedata/latest`。
 

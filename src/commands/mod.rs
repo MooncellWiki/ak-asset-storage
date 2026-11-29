@@ -65,6 +65,9 @@ pub enum Commands {
         /// Import only the listed versions without sending upgrade or download notifications
         #[arg(long)]
         backfill: bool,
+        /// Insert the CSV block before this existing version ID (default: before the oldest)
+        #[arg(long, requires = "backfill", value_name = "ID")]
+        before_version_id: Option<i32>,
     },
     ImportManifest {
         #[arg(short, long, default_value = "config.toml")]
@@ -140,11 +143,18 @@ pub async fn run(cli: Cli) -> Result<()> {
             csv_path,
             concurrent,
             backfill,
+            before_version_id,
         } => {
             let (settings, _sentry) = init(&config)?;
-            seed::execute(settings.as_ref(), &csv_path, concurrent, backfill)
-                .await
-                .map_err(anyhow::Error::from)
+            seed::execute(
+                settings.as_ref(),
+                &csv_path,
+                concurrent,
+                backfill,
+                before_version_id,
+            )
+            .await
+            .map_err(anyhow::Error::from)
         }
         Commands::ImportManifest {
             config,

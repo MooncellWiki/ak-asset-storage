@@ -1,40 +1,25 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\nSELECT\n    b.id as \"id!\",\n    b.path as \"path!\",\n    b.file as \"file_id!\",\n    b.version as \"version_id!\",\n    f.hash as \"file_hash\",\n    f.size as \"file_size\",\n    v.client as \"version_client\",\n    v.res as \"version_res\",\n    v.is_ready as \"version_is_ready!\"\nFROM\n    bundles b\nINNER JOIN\n    files f ON b.file = f.id\nINNER JOIN\n    versions v ON b.version = v.id\nWHERE\n    ($1::varchar IS NULL OR b.path LIKE CONCAT('%', $1, '%'))\n    AND ($2::varchar IS NULL OR f.hash = $2)\n    AND ($3::int IS NULL OR b.file = $3)\n    AND ($4::int IS NULL OR b.version = $4)\n    AND (\n        $5::int IS NULL\n        OR (\n            (v.res_time_key, v.id) <= (SELECT res_time_key, id FROM versions WHERE id = $5)\n            AND (v.id <> $5 OR (b.path, b.id) > ($6, $7))\n        )\n    )\nORDER BY v.res_time_key DESC, v.id DESC, b.path ASC, b.id ASC\nLIMIT $8\n            ",
+  "query": "\nWITH matches AS NOT MATERIALIZED (\n    SELECT id, version, path, file FROM bundles\n    WHERE ($1::varchar IS NULL OR path LIKE CONCAT('%', $1, '%'))\n      AND ($2::bpchar IS NULL OR file = (SELECT id FROM files WHERE hash = $2))\n      AND ($3::int IS NULL OR file = $3)\n)\nSELECT b.id AS \"id!\", b.path AS \"path!\", b.file AS \"file_id!\", v.id AS \"version_id!\",\n       f.hash AS \"file_hash\", f.size AS \"file_size\", v.client AS \"version_client\",\n       v.res AS \"version_res\", v.is_ready AS \"version_is_ready!\"\nFROM versions v\nCROSS JOIN LATERAL (\n    (SELECT id, path, file FROM matches WHERE version = v.id AND v.id IS DISTINCT FROM $5::int\n     ORDER BY path, id LIMIT $8)\n    UNION ALL\n    (SELECT id, path, file FROM matches WHERE version = v.id AND v.id = $5 AND (path, id) > ($6, $7)\n     ORDER BY path, id LIMIT $8)\n) b\nJOIN files f ON f.id = b.file\nWHERE ($4::int IS NULL OR v.id = $4)\n  AND ($5 IS NULL OR v.sort_id <= (SELECT sort_id FROM versions WHERE id = $5))\nORDER BY v.sort_id DESC, b.path, b.id\nLIMIT $8\n            ",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
         "name": "id!",
         "type_info": "Int4",
-        "origin": {
-          "Table": {
-            "table": "bundles",
-            "name": "id"
-          }
-        }
+        "origin": "Expression"
       },
       {
         "ordinal": 1,
         "name": "path!",
         "type_info": "Varchar",
-        "origin": {
-          "Table": {
-            "table": "bundles",
-            "name": "path"
-          }
-        }
+        "origin": "Expression"
       },
       {
         "ordinal": 2,
         "name": "file_id!",
         "type_info": "Int4",
-        "origin": {
-          "Table": {
-            "table": "bundles",
-            "name": "file"
-          }
-        }
+        "origin": "Expression"
       },
       {
         "ordinal": 3,
@@ -42,8 +27,8 @@
         "type_info": "Int4",
         "origin": {
           "Table": {
-            "table": "bundles",
-            "name": "version"
+            "table": "versions",
+            "name": "id"
           }
         }
       },
@@ -106,7 +91,7 @@
     "parameters": {
       "Left": [
         "Varchar",
-        "Varchar",
+        "Bpchar",
         "Int4",
         "Int4",
         "Int4",
@@ -116,9 +101,9 @@
       ]
     },
     "nullable": [
-      false,
-      false,
-      false,
+      null,
+      null,
+      null,
       false,
       false,
       false,
@@ -127,5 +112,5 @@
       false
     ]
   },
-  "hash": "1a41dc02ba2957fe5f4c974c96f015e2a91c81bb0e9192dbce88bfb0ad099fdd"
+  "hash": "3a9dd638e20361282b6c01dfcc3e221e0cdd3c1b354b5dfa41bbb64ceb95d8e0"
 }

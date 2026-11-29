@@ -17,7 +17,8 @@ pub struct BundleFilter {
 impl Database {
     pub async fn create_bundle(&self, bundle: BundleRow) -> AppResult<i32> {
         let row = query!(
-            "INSERT INTO bundles (path, version, file) VALUES ($1, $2, $3) RETURNING id",
+            "INSERT INTO bundles (path, version, file) VALUES ($1, $2, $3)
+             ON CONFLICT (path, version, file) DO UPDATE SET path = EXCLUDED.path RETURNING id",
             bundle.path.as_str(),
             bundle.version_id,
             bundle.file_id
@@ -80,7 +81,9 @@ WHERE
     /// One page of the bundle filter query, deterministically ordered by
     /// newest resource version, then by path and bundle ID ascending.
     /// `after` identifies the previous page's last bundle by version ID,
-    /// path and bundle ID. The version ID resolves its time key at query time.
+    /// path and bundle ID. Resolve its current sort position on every request.
+    /// Each version contributes at most one page. The cursor version can use
+    /// the bundle index to seek past its last (path, id).
     pub async fn query_bundles_with_details_page(
         &self,
         query: &BundleFilter,
@@ -94,35 +97,27 @@ WHERE
         query_as!(
             BundleDetails,
             r#"
-SELECT
-    b.id as "id!",
-    b.path as "path!",
-    b.file as "file_id!",
-    b.version as "version_id!",
-    f.hash as "file_hash",
-    f.size as "file_size",
-    v.client as "version_client",
-    v.res as "version_res",
-    v.is_ready as "version_is_ready!"
-FROM
-    bundles b
-INNER JOIN
-    files f ON b.file = f.id
-INNER JOIN
-    versions v ON b.version = v.id
-WHERE
-    ($1::varchar IS NULL OR b.path LIKE CONCAT('%', $1, '%'))
-    AND ($2::varchar IS NULL OR f.hash = $2)
-    AND ($3::int IS NULL OR b.file = $3)
-    AND ($4::int IS NULL OR b.version = $4)
-    AND (
-        $5::int IS NULL
-        OR (
-            (v.res_time_key, v.id) <= (SELECT res_time_key, id FROM versions WHERE id = $5)
-            AND (v.id <> $5 OR (b.path, b.id) > ($6, $7))
-        )
-    )
-ORDER BY v.res_time_key DESC, v.id DESC, b.path ASC, b.id ASC
+WITH matches AS NOT MATERIALIZED (
+    SELECT id, version, path, file FROM bundles
+    WHERE ($1::varchar IS NULL OR path LIKE CONCAT('%', $1, '%'))
+      AND ($2::bpchar IS NULL OR file = (SELECT id FROM files WHERE hash = $2))
+      AND ($3::int IS NULL OR file = $3)
+)
+SELECT b.id AS "id!", b.path AS "path!", b.file AS "file_id!", v.id AS "version_id!",
+       f.hash AS "file_hash", f.size AS "file_size", v.client AS "version_client",
+       v.res AS "version_res", v.is_ready AS "version_is_ready!"
+FROM versions v
+CROSS JOIN LATERAL (
+    (SELECT id, path, file FROM matches WHERE version = v.id AND v.id IS DISTINCT FROM $5::int
+     ORDER BY path, id LIMIT $8)
+    UNION ALL
+    (SELECT id, path, file FROM matches WHERE version = v.id AND v.id = $5 AND (path, id) > ($6, $7)
+     ORDER BY path, id LIMIT $8)
+) b
+JOIN files f ON f.id = b.file
+WHERE ($4::int IS NULL OR v.id = $4)
+  AND ($5 IS NULL OR v.sort_id <= (SELECT sort_id FROM versions WHERE id = $5))
+ORDER BY v.sort_id DESC, b.path, b.id
 LIMIT $8
             "#,
             query.path,
