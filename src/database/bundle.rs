@@ -81,8 +81,8 @@ WHERE
     /// newest resource version, then by path and bundle ID ascending.
     /// `after` identifies the previous page's last bundle by version ID,
     /// path and bundle ID. Resolve its current sort position on every request.
-    /// Each version contributes at most one page. The cursor version can use
-    /// the bundle index to seek past its last (path, id).
+    /// The cursor version seeks past its last (path, id). Once the requested
+    /// bundle IDs are collected, older versions need no bundle lookup.
     pub async fn query_bundles_with_details_page(
         &self,
         query: &BundleFilter,
@@ -96,31 +96,39 @@ WHERE
         query_as!(
             BundleDetails,
             r#"
-WITH hash_file AS (
-    SELECT id FROM files WHERE hash = $2::bpchar
-), matches AS NOT MATERIALIZED (
-    SELECT id, version, path, file FROM bundles
-    WHERE ($1::varchar IS NULL OR path LIKE CONCAT('%', $1, '%'))
-      AND ($2 IS NULL OR file = (SELECT id FROM hash_file))
-      AND ($3::int IS NULL OR file = $3)
-)
-SELECT b.id AS "id!", b.path AS "path!", b.file AS "file_id!", v.id AS "version_id!",
-       f.hash AS "file_hash", f.size AS "file_size", v.client AS "version_client",
-       v.res AS "version_res", v.is_ready AS "version_is_ready!"
-FROM versions v
-CROSS JOIN LATERAL (
-    (SELECT id, path, file FROM matches WHERE version = v.id AND v.id IS DISTINCT FROM $5::int
-     ORDER BY path, id LIMIT $8)
+WITH filter_file AS (
+    SELECT id FROM files WHERE hash = $2::bpchar AND ($3::int IS NULL OR id = $3)
     UNION ALL
-    (SELECT id, path, file FROM matches WHERE version = v.id AND v.id = $5 AND (path, id) > ($6, $7)
-     ORDER BY path, id LIMIT $8)
-) b
+    SELECT id FROM files WHERE $2 IS NULL AND id = $3
+), matches AS NOT MATERIALIZED (
+    SELECT id, version, path FROM bundles
+    WHERE ($1::varchar IS NULL OR path LIKE CONCAT('%', $1, '%'))
+      AND (($2 IS NULL AND $3 IS NULL) OR file = (SELECT id FROM filter_file))
+), page AS MATERIALIZED (
+    -- PostgreSQL expands a SELECT-list unnest after ORDER BY and before LIMIT.
+    -- Each release supplies its IDs in (path, id) order until the page is full.
+    SELECT v.sort_id, v.client, v.res, v.is_ready,
+           unnest(CASE WHEN v.id = $5::int THEN ARRAY(
+               SELECT id FROM matches WHERE version = v.id AND (path, id) > ($6, $7)
+               ORDER BY path, id LIMIT $8
+           ) ELSE ARRAY(
+               SELECT id FROM matches WHERE version = v.id
+               ORDER BY path, id LIMIT $8
+           ) END) AS bundle_id
+    FROM versions v
+    WHERE (($2 IS NULL AND $3 IS NULL) OR EXISTS (SELECT 1 FROM filter_file))
+      AND ($4::int IS NULL OR v.id = $4)
+      AND ($5 IS NULL OR v.sort_id <= (SELECT sort_id FROM versions WHERE id = $5))
+    ORDER BY v.sort_id DESC
+    LIMIT $8
+)
+SELECT b.id, b.path, b.file AS file_id, b.version AS version_id,
+       f.hash AS file_hash, f.size AS file_size, p.client AS "version_client!",
+       p.res AS "version_res!", p.is_ready AS "version_is_ready!"
+FROM page p
+JOIN bundles b ON b.id = p.bundle_id
 JOIN files f ON f.id = b.file
-WHERE ($2 IS NULL OR EXISTS (SELECT 1 FROM hash_file))
-  AND ($4::int IS NULL OR v.id = $4)
-  AND ($5 IS NULL OR v.sort_id <= (SELECT sort_id FROM versions WHERE id = $5))
-ORDER BY v.sort_id DESC, b.path, b.id
-LIMIT $8
+ORDER BY p.sort_id DESC, b.path, b.id
             "#,
             query.path,
             query.hash,

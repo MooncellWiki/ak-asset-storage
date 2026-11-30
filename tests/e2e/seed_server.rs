@@ -200,8 +200,17 @@ async fn assert_bundle_pages_after_backfill(
     for filter in [
         format!("file={}", file.file_id),
         format!("hash={}", file.file_hash),
+        format!("file={}&hash={}", file.file_id, file.file_hash),
     ] {
         let page = env.get_all_bundle_pages(&filter).await;
         assert_eq!(page.iter().map(|b| b.id).collect::<Vec<_>>(), expected);
+    }
+    let other = bundles.iter().find(|b| b.file_id != file.file_id).unwrap();
+    for filter in [
+        format!("file={}", i32::MAX),
+        format!("hash={}", "0".repeat(64)),
+        format!("file={}&hash={}", other.file_id, file.file_hash),
+    ] {
+        assert!(env.get_all_bundle_pages(&filter).await.is_empty());
     }
 }
