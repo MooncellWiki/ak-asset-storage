@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, client as \"client_version\", res as \"res_version\", is_ready, asset_mapping_status::text AS \"asset_mapping_status!\" FROM versions ORDER BY sort_id",
+  "query": "SELECT id, client AS client_version, res AS res_version, is_ready,\n                      asset_mapping_status::text AS \"asset_mapping_status!\"\n               FROM versions ORDER BY res COLLATE \"C\"",
   "describe": {
     "columns": [
       {
@@ -65,5 +65,5 @@
       null
     ]
   },
-  "hash": "e073c193f68f9f00e75171d342b2cf6752a7588992acc3a8910cf55444ca5146"
+  "hash": "e18d2a758e40a766c8ceb495aec6fcd519847a34ac67f3ba4d79e5a201bf5fb8"
 }

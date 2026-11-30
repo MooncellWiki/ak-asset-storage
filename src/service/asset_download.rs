@@ -89,7 +89,7 @@ impl AssetDownloadService {
                 "downloading bundles whose meta is not an integer without trusting their MD5"
             );
         }
-        let baseline = self.load_download_baseline(version_id).await?;
+        let baseline = self.load_download_baseline(&version.res).await?;
 
         stream::iter(hot_update_list.ab_infos())
             .map(Ok)
@@ -114,10 +114,9 @@ impl AssetDownloadService {
 
     async fn load_download_baseline(
         &self,
-        version_id: i32,
+        res: &str,
     ) -> AppResult<HashMap<String, Option<(ABInfo, i32)>>> {
-        let Some((baseline_id, raw_list)) = self.database.get_download_baseline(version_id).await?
-        else {
+        let Some((baseline_id, raw_list)) = self.database.get_download_baseline(res).await? else {
             return Ok(HashMap::new());
         };
         let hot_update_list = match HotUpdateList::new(&raw_list) {

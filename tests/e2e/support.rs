@@ -810,27 +810,6 @@ async fn all_bundles(database: &Database, filter: &BundleFilter) -> Vec<BundleDe
     }
 }
 
-/// An operator can assign a history position directly while the primary key uses its default.
-pub async fn insert_historical_version(
-    database: &Database,
-    sort_id: i32,
-    res: &str,
-    client: &str,
-    manifest: &str,
-) -> i32 {
-    sqlx::query_scalar!(
-        "INSERT INTO versions (sort_id, res, client, hot_update_list, is_ready)
-         VALUES ($1, $2, $3, $4, false) RETURNING id",
-        sort_id,
-        res,
-        client,
-        manifest
-    )
-    .fetch_one(database.pool())
-    .await
-    .unwrap()
-}
-
 pub async fn wait_for_ready_version(database: &Database, timeout: Duration) -> TestResult<()> {
     wait_for(timeout, Duration::from_secs(1), || async {
         database

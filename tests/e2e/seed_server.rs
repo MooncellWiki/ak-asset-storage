@@ -97,14 +97,16 @@ async fn worker_archives_a_manually_inserted_version_in_release_order() {
     let (_, first_page): (_, BundleListResponse) =
         env.get_json("/api/v1/bundle?path=.ab&limit=2").await;
 
-    let historical_id = support::insert_historical_version(
-        &database,
-        0,
-        &older.res_version,
-        &older.client_version,
-        &older.hot_update_list,
+    let historical_id = sqlx::query_scalar!(
+        "INSERT INTO versions (res, client, hot_update_list, is_ready)
+         VALUES ($1, $2, $3, false) RETURNING id",
+        older.res_version,
+        older.client_version,
+        older.hot_update_list,
     )
-    .await;
+    .fetch_one(database.pool())
+    .await
+    .unwrap();
     // The upstream still reports the version already archived. Startup alone must drain the queue.
     let mut worker = support::spawn_worker(env.config_path(), None, 1);
     support::wait_for(

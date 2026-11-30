@@ -125,20 +125,16 @@ async fn reuses_unchanged_bundle_before_download_and_retries_missing_assets() {
         ("short.ab", b"short1"),
         ("new.ab", b"new only"),
     ];
-    let new_id = create_version(&database, "new", asset_infos(new_assets)).await;
-    let old_id = support::insert_historical_version(
-        &database,
-        0,
-        "old",
-        "2.7.91",
-        &json!({ "abInfos": asset_infos(old_assets) }).to_string(),
-    )
-    .await;
+    // A shared timestamp exercises ordering by the full resource name.
+    let old_res = "26-05-20-12-59-09-ffaabb";
+    let new_res = "26-05-20-12-59-09_001122";
+    let new_id = create_version(&database, new_res, asset_infos(new_assets)).await;
+    let old_id = create_version(&database, old_res, asset_infos(old_assets)).await;
     assert!(old_id > new_id);
 
     let cdn = env.runtime_dir().join("cdn");
-    let old_dir = cdn.join("old");
-    let new_dir = cdn.join("new");
+    let old_dir = cdn.join(old_res);
+    let new_dir = cdn.join(new_res);
     fs::create_dir_all(&old_dir).unwrap();
     fs::create_dir_all(&new_dir).unwrap();
     for &(name, bytes) in old_assets {

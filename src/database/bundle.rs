@@ -80,7 +80,7 @@ WHERE
     /// One page of the bundle filter query, deterministically ordered by
     /// newest resource version, then by path and bundle ID ascending.
     /// `after` identifies the previous page's last bundle by version ID,
-    /// path and bundle ID. Resolve its current sort position on every request.
+    /// path and bundle ID. Look up the cursor version's resource name for the bound.
     /// The cursor version seeks past its last (path, id). Once the requested
     /// bundle IDs are collected, older versions need no bundle lookup.
     pub async fn query_bundles_with_details_page(
@@ -107,7 +107,7 @@ WITH filter_file AS (
 ), page AS MATERIALIZED (
     -- PostgreSQL expands a SELECT-list unnest after ORDER BY and before LIMIT.
     -- Each release supplies its IDs in (path, id) order until the page is full.
-    SELECT v.sort_id, v.client, v.res, v.is_ready,
+    SELECT v.client, v.res, v.is_ready,
            unnest(CASE WHEN v.id = $5::int THEN ARRAY(
                SELECT id FROM matches WHERE version = v.id AND (path, id) > ($6, $7)
                ORDER BY path, id LIMIT $8
@@ -118,8 +118,8 @@ WITH filter_file AS (
     FROM versions v
     WHERE (($2 IS NULL AND $3 IS NULL) OR EXISTS (SELECT 1 FROM filter_file))
       AND ($4::int IS NULL OR v.id = $4)
-      AND ($5 IS NULL OR v.sort_id <= (SELECT sort_id FROM versions WHERE id = $5))
-    ORDER BY v.sort_id DESC
+      AND ($5 IS NULL OR v.res COLLATE "C" <= (SELECT res FROM versions WHERE id = $5))
+    ORDER BY v.res COLLATE "C" DESC
     LIMIT $8
 )
 SELECT b.id, b.path, b.file AS file_id, b.version AS version_id,
@@ -128,7 +128,7 @@ SELECT b.id, b.path, b.file AS file_id, b.version AS version_id,
 FROM page p
 JOIN bundles b ON b.id = p.bundle_id
 JOIN files f ON f.id = b.file
-ORDER BY p.sort_id DESC, b.path, b.id
+ORDER BY p.res COLLATE "C" DESC, b.path, b.id
             "#,
             query.path,
             query.hash,

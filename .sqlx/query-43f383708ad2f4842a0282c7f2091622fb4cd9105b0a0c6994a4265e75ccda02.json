@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, res, client, is_ready, hot_update_list, asset_mapping_status AS \"asset_mapping_status!: AssetMappingStatus\" FROM versions WHERE asset_mapping_status = $1 ORDER BY sort_id DESC LIMIT 1",
+  "query": "SELECT id, res, client, is_ready, hot_update_list,\n                      asset_mapping_status AS \"asset_mapping_status!: AssetMappingStatus\"\n               FROM versions WHERE asset_mapping_status = $1\n               ORDER BY res COLLATE \"C\" DESC LIMIT 1",
   "describe": {
     "columns": [
       {
@@ -106,5 +106,5 @@
       false
     ]
   },
-  "hash": "bd100b53788f46b32c3741e626d4fb7039f79fc6fb9d4516f8f1bc24eb724117"
+  "hash": "43f383708ad2f4842a0282c7f2091622fb4cd9105b0a0c6994a4265e75ccda02"
 }
