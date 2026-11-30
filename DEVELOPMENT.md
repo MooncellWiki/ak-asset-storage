@@ -116,12 +116,38 @@ ak-asset-job-dev` 查看事件,先补建账号;无需扩大 launcher 的 RBAC �
 SELECT id, sort_id, res, client, is_ready FROM versions ORDER BY sort_id;
 ```
 
-在运行 `psql` 的机器上，将该版本的原始清单保存为 `hot_update_list.json`。清单可以从 `<asset_url>/<res>/hot_update_list.json` 或历史归档取得。确认 worker 配置的 `[ak].asset_url` 能提供该版本的 bundle。下面的例子插在固定 ID 32 之前。将三个参数改为实际值，在清单所在目录执行，`DATABASE_URL` 指向目标 PostgreSQL 库。
+在运行 `psql` 的机器上，将该版本的原始清单保存为 `hot_update_list.json`。清单可以从 `<asset_url>/<res>/hot_update_list.json` 或历史归档取得。确认 worker 配置的 `[ak].asset_url` 能提供该版本的 bundle。历史清单缺少 `versionId` 时，用归档路径或下载记录核对资源版本。清单错配可能让 worker 沿用上一版的 bundle 并将补录版本标为就绪。
+
+下面的例子插在固定 ID 32 之前。将前三个变量改为实际值，在清单所在目录执行，`DATABASE_URL` 指向目标 PostgreSQL 库。Python 3 先核对清单声明的版本和 worker 读取的每条 bundle 记录，校验通过后才启动 `psql`。
 
 ```bash
-jq -e '.abInfos | type == "array"' hot_update_list.json >/dev/null &&
+before_id=32
+res='待补资源版本'
+client='对应客户端版本'
+
+python3 - "$res" <<'PY' &&
+import json
+import sys
+
+with open("hot_update_list.json", encoding="utf-8") as f:
+    manifest = json.load(f)
+if not isinstance(manifest, dict) or not isinstance(manifest.get("abInfos"), list):
+    sys.exit("清单必须包含 abInfos 数组")
+if "versionId" in manifest and manifest["versionId"] != sys.argv[1]:
+    sys.exit(f"清单 versionId {manifest['versionId']!r} 与待补 res {sys.argv[1]!r} 不一致")
+for i, entry in enumerate(manifest["abInfos"]):
+    if not isinstance(entry, dict):
+        sys.exit(f"abInfos[{i}] 必须是对象")
+    for key in ("name", "hash", "md5"):
+        if not isinstance(entry.get(key), str):
+            sys.exit(f"abInfos[{i}].{key} 必须是字符串")
+    for key in ("abSize", "totalSize"):
+        size = entry.get(key)
+        if type(size) is not int or not 0 <= size < 2**64:
+            sys.exit(f"abInfos[{i}].{key} 必须是 64 位无符号整数")
+PY
 psql -X "$DATABASE_URL" -v ON_ERROR_STOP=1 \
-  -v before_id=32 -v res='待补资源版本' -v client='对应客户端版本' <<'SQL'
+  -v before_id="$before_id" -v res="$res" -v client="$client" <<'SQL'
 \set manifest `cat hot_update_list.json`
 BEGIN;
 LOCK TABLE versions IN SHARE ROW EXCLUSIVE MODE;
