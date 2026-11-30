@@ -14,10 +14,6 @@ use sqlx::{PgPool, postgres::PgPoolOptions};
 use std::time::Duration;
 use tracing::info;
 
-fn db_error(err: sqlx::Error) -> AppError {
-    AppError::ExternalService(err.into())
-}
-
 #[derive(Debug, Clone)]
 pub struct Database {
     pool: PgPool,

@@ -110,19 +110,36 @@ ak-asset-job-dev` 查看事件,先补建账号;无需扩大 launcher 的 RBAC �
 
 ### 补录历史资源版本
 
-准备无表头的 CSV，每行写 `res_version,client_version`。每份 CSV 对应一段连续的发布历史，从旧到新填写。`[ak].asset_url` 要指向能提供这些版本的 `hot_update_list.json` 和 bundle 的 CDN 或归档。命令会先把新增版本的清单暂存在系统临时目录，较大的批次可通过 `TMPDIR` 指定空间充足的目录。
+先部署带 `versions.sort_id` 迁移的 backend 和 worker，并更新按接口顺序读取版本列表的 Ptilopsis Bot。`id` 是 API、外键和游标使用的固定编号，`sort_id` 从小到大表示发布顺序。用下面的查询找到紧接在待补版本之后的那一版，记下它的 **id**。补在最前面时，选第一行。
 
-先部署数据库迁移、新 backend 和新 worker，并更新按发布顺序读取版本列表的 Ptilopsis Bot。在两个已有版本之间补录时，用后一版的固定 ID 指定插入位置。下例将整批插在 ID 32 前面。
-
-```bash
-ak-asset-storage seed --config config.toml --csv-path history.csv --backfill --before-version-id 32
+```sql
+SELECT id, sort_id, res, client, is_ready FROM versions ORDER BY sort_id;
 ```
 
-省略 `--before-version-id` 会把整批插到当前最早版本之前。已有记录保留位置。新记录与后续版本的 `sort_id` 在同一事务中更新。`GET /api/v1/version` 按发布顺序从旧到新返回，ID 始终用于查询、外键和分页游标。
+在运行 `psql` 的机器上，将该版本的原始清单保存为 `hot_update_list.json`。清单可以从 `<asset_url>/<res>/hot_update_list.json` 或历史归档取得。确认 worker 配置的 `[ak].asset_url` 能提供该版本的 bundle。下面的例子插在固定 ID 32 之前。将三个参数改为实际值，在清单所在目录执行，`DATABASE_URL` 指向目标 PostgreSQL 库。
 
-命令只下载 CSV 中尚未完成的版本。历史归档缺包时，命令以非零状态退出，worker 可以继续下载线上新版本。补齐归档后，用同一份 CSV 和同一插入位置重跑即可续传。
+```bash
+jq -e '.abInfos | type == "array"' hot_update_list.json >/dev/null &&
+psql -X "$DATABASE_URL" -v ON_ERROR_STOP=1 \
+  -v before_id=32 -v res='待补资源版本' -v client='对应客户端版本' <<'SQL'
+\set manifest `cat hot_update_list.json`
+BEGIN;
+LOCK TABLE versions IN SHARE ROW EXCLUSIVE MODE;
+SELECT sort_id AS anchor FROM versions WHERE id = :'before_id'::integer \gset
 
-命令只归档原始 bundle。需要历史 gamedata 时，在单独的 Torappu 存储目录解包，避免改动线上 `gamedata/latest`。
+UPDATE versions SET sort_id = sort_id - 1 WHERE sort_id < :anchor;
+INSERT INTO versions (res, client, hot_update_list, is_ready, sort_id)
+VALUES (:'res', :'client', :'manifest'::json::text, false, :anchor - 1)
+RETURNING id, sort_id, res;
+COMMIT;
+SQL
+```
+
+事务把插入点之前的序号下移一位，最早的版本可以使用零或负数。后续线上版本继续由数据库序列追加。指定的 ID 不存在或 `res` 已入库时，事务会回滚。空库首次登记时可按从旧到新的顺序直接 `INSERT`，省略 `id` 和 `sort_id`，由数据库分配。连续补多版时，从旧到新逐条插在同一个固定 ID 之前。如果库中已有 B、D，要补成 A、B、C、D，就将 A 插在 B 前、C 插在 D 前。
+
+worker 启动时，从 `is_ready = false` 的版本中按 `sort_id` 领取最早的一版，处理完再领取下一版。空闲的 worker 在发现线上新版时才重新扫描，要立即处理可以在提交事务后重启 worker。生产集群使用 `kubectl -n ak-asset-storage rollout restart deployment/worker`。再次用上面的查询确认 `is_ready` 已变为 `true`。
+
+历史版本与线上版本共用下载队列。历史归档缺包时，worker 每分钟重试，后面的版本会等待。补齐源文件后 worker 会继续归档。worker 会归档原始 bundle。需要历史 gamedata 时，请在单独的 Torappu 存储目录解包，以免改动线上 `gamedata/latest`。
 
 ### 本地开发
 

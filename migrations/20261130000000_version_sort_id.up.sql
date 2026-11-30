@@ -1,6 +1,4 @@
-ALTER TABLE versions
-    ADD COLUMN sort_id integer,
-    ADD COLUMN is_backfill boolean NOT NULL DEFAULT false;
+ALTER TABLE versions ADD COLUMN sort_id integer;
 
 UPDATE versions SET sort_id = id;
 

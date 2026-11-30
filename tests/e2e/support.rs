@@ -230,24 +230,20 @@ impl TestEnv {
         &self.runtime_dir
     }
 
-    pub fn seed_command(&self, csv_path: &StdPath) -> Command {
-        let mut command = build_binary_command();
-        command
+    pub async fn run_seed(&self) {
+        let status = build_binary_command()
             .arg("seed")
             .arg("-c")
             .arg(&self.config_path)
             .arg("--csv-path")
-            .arg(csv_path)
+            .arg(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("e2e/fixtures/versions.csv"))
             .arg("--concurrent")
             .arg("1")
             .stdout(Stdio::inherit())
-            .stderr(Stdio::inherit());
-        command
-    }
-
-    pub async fn run_seed(&self) {
-        let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("e2e/fixtures/versions.csv");
-        let status = self.seed_command(&fixture).status().await.unwrap();
+            .stderr(Stdio::inherit())
+            .status()
+            .await
+            .unwrap();
         assert!(status.success(), "seed command failed: {status}");
     }
 
@@ -812,6 +808,27 @@ async fn all_bundles(database: &Database, filter: &BundleFilter) -> Vec<BundleDe
             return all;
         }
     }
+}
+
+/// An operator can assign a history position directly while the primary key uses its default.
+pub async fn insert_historical_version(
+    database: &Database,
+    sort_id: i32,
+    res: &str,
+    client: &str,
+    manifest: &str,
+) -> i32 {
+    sqlx::query_scalar!(
+        "INSERT INTO versions (sort_id, res, client, hot_update_list, is_ready)
+         VALUES ($1, $2, $3, $4, false) RETURNING id",
+        sort_id,
+        res,
+        client,
+        manifest
+    )
+    .fetch_one(database.pool())
+    .await
+    .unwrap()
 }
 
 pub async fn wait_for_ready_version(database: &Database, timeout: Duration) -> TestResult<()> {

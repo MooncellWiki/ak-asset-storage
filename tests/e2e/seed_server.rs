@@ -1,8 +1,8 @@
 use crate::support::{
     self, BundleDetails, BundleListResponse, TestEnv, VersionDetails, VersionSummary,
 };
-use ak_asset_storage::database::row::{AssetMappingStatus, VersionRow};
-use std::{collections::HashMap, fs};
+use ak_asset_storage::database::row::AssetMappingStatus;
+use std::{collections::HashMap, time::Duration};
 
 #[tokio::test]
 #[ignore = "e2e: requires PostgreSQL, RustFS, rc and plocate; see e2e/README.md"]
@@ -83,81 +83,60 @@ async fn seed_two_versions_then_query_real_server() {
 
 #[tokio::test]
 #[ignore = "e2e: requires PostgreSQL, RustFS, rc and plocate; see e2e/README.md"]
-async fn backfills_an_older_version_in_release_order() {
+async fn worker_archives_a_manually_inserted_version_in_release_order() {
     let env = TestEnv::bootstrap().await;
     let database = support::connect_database().await;
     let older = &env.fixture.versions[0];
     let newer = &env.fixture.versions[1];
-    let csv = env.runtime_dir().join("versions.csv");
-    // Already archived in this order, even though its resource timestamp is later.
-    let first_id = database
-        .create_version(VersionRow {
-            id: None,
-            res: "29-01-01-00-00-00-000001".into(),
-            client: "0.7".into(),
-            is_ready: true,
-            asset_mapping_status: AssetMappingStatus::Pending,
-            hot_update_list: r#"{"abInfos":[]}"#.into(),
-        })
-        .await
-        .unwrap();
 
-    fs::write(
-        &csv,
-        format!("{},{}\n", newer.res_version, newer.client_version),
-    )
-    .unwrap();
-    assert!(env.seed_command(&csv).status().await.unwrap().success());
-    let latest_id = database
-        .get_latest_version()
-        .await
-        .unwrap()
-        .unwrap()
-        .id
-        .unwrap();
-
-    let pending_id = database
-        .create_version(VersionRow {
-            id: None,
-            res: "19-04-01-12-34-56-000000".into(),
-            client: "0.8.0".into(),
-            is_ready: false,
-            asset_mapping_status: AssetMappingStatus::Pending,
-            hot_update_list: "invalid manifest for an unrelated version".into(),
-        })
+    let mut worker = support::spawn_worker(env.config_path(), None, 1);
+    support::wait_for_ready_version(&database, Duration::from_mins(1))
         .await
         .unwrap();
+    worker.kill().await.unwrap();
     let (_, first_page): (_, BundleListResponse) =
         env.get_json("/api/v1/bundle?path=.ab&limit=2").await;
 
-    fs::write(
-        &csv,
-        format!("{},{}\r\n", older.res_version, older.client_version),
+    let historical_id = support::insert_historical_version(
+        &database,
+        0,
+        &older.res_version,
+        &older.client_version,
+        &older.hot_update_list,
     )
+    .await;
+    // The upstream still reports the version already archived. Startup alone must drain the queue.
+    let mut worker = support::spawn_worker(env.config_path(), None, 1);
+    support::wait_for(
+        Duration::from_mins(1),
+        Duration::from_millis(100),
+        || async {
+            database
+                .get_version_by_id(historical_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .is_ready
+        },
+    )
+    .await
     .unwrap();
-    for _ in 0..2 {
-        let status = env
-            .seed_command(&csv)
-            .args(["--backfill", "--before-version-id", &latest_id.to_string()])
-            .status()
-            .await
-            .unwrap();
-        assert!(status.success(), "backfill command failed: {status}");
-    }
+    worker.kill().await.unwrap();
 
     let (status, versions): (_, Vec<VersionSummary>) = env.get_json("/api/v1/version").await;
     assert_eq!(status, axum::http::StatusCode::OK);
-    let [first, historical, latest, pending] = versions.as_slice() else {
-        panic!("expected exactly four versions: {versions:?}");
+    let [historical, latest] = versions.as_slice() else {
+        panic!("expected exactly two versions: {versions:?}");
     };
-    assert_eq!(first.id, first_id);
-    assert_eq!(pending.id, pending_id);
-    assert!(!pending.is_ready);
+    assert_eq!(historical.id, historical_id);
     assert_eq!(historical.res_version, older.res_version);
-    assert!(historical.is_ready);
-    assert_eq!(latest.id, latest_id);
-    assert!(historical.id > latest.id, "the backfill was inserted later");
-
+    assert_eq!(latest.res_version, newer.res_version);
+    assert!(historical.id > latest.id);
+    assert!(historical.is_ready && latest.is_ready);
+    assert_eq!(
+        database.get_latest_version().await.unwrap().unwrap().id,
+        Some(latest.id)
+    );
     for id in [historical.id, latest.id] {
         database
             .set_asset_mapping_status(id, AssetMappingStatus::Ready)
@@ -165,17 +144,13 @@ async fn backfills_an_older_version_in_release_order() {
             .unwrap();
     }
     assert_eq!(
-        database.get_latest_version().await.unwrap().unwrap().id,
-        Some(pending_id)
-    );
-    assert_eq!(
         database
             .get_latest_ready_version()
             .await
             .unwrap()
             .unwrap()
             .id,
-        Some(latest_id)
+        Some(latest.id)
     );
 
     assert_bundle_pages_after_backfill(&env, [(latest, newer), (historical, older)], first_page)

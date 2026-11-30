@@ -3,12 +3,10 @@ use crate::{
     database::{
         Database,
         row::{AssetMappingStatus, VersionRow},
-        version::check_backfill_client,
     },
     external::{ak_api::AkApi, kubernetes::KubernetesClient, notification::NotificationClient},
     service::types::{HotUpdateList, RemoteVersion},
 };
-use std::{collections::HashMap, fs};
 use tracing::{error, info, instrument};
 
 #[derive(Clone)]
@@ -68,11 +66,23 @@ impl VersionCheckService {
                 .await;
         }
 
-        self.save_version(&remote).await?;
+        let hot_update_list = self.ak_api.get_hot_update_list(&remote.res_version).await?;
+        HotUpdateList::new(&hot_update_list)?;
         let RemoteVersion {
             res_version,
             client_version,
         } = &remote;
+        let version = VersionRow {
+            id: None,
+            res: res_version.clone(),
+            client: client_version.clone(),
+            hot_update_list,
+            is_ready: false,
+            asset_mapping_status: AssetMappingStatus::Pending,
+        };
+
+        self.database.create_version(version).await?;
+        info!("new version created and ready for download");
 
         if let Some(kubernetes) = &self.kubernetes
             && let Some(prev) = &prev
@@ -97,72 +107,5 @@ impl VersionCheckService {
         }
 
         Ok(true)
-    }
-
-    pub(crate) async fn prepare_backfill(
-        &self,
-        versions: &[RemoteVersion],
-        before_version_id: Option<i32>,
-    ) -> AppResult<Vec<i32>> {
-        let mut known: HashMap<_, _> = self
-            .database
-            .query_versions()
-            .await?
-            .into_iter()
-            .map(|v| (v.res_version, v.client_version))
-            .collect();
-        // A full historical CSV can contain hundreds of multi-megabyte manifests.
-        let staging = tempfile::tempdir()?;
-        let mut manifests = Vec::new();
-        for (index, version) in versions.iter().enumerate() {
-            if let Some(client) = known.get(&version.res_version) {
-                check_backfill_client(&version.res_version, client, &version.client_version)?;
-                continue;
-            }
-            let path = staging.path().join(index.to_string());
-            fs::write(&path, self.fetch_manifest(version).await?)?;
-            manifests.push((version, path));
-            known.insert(version.res_version.clone(), version.client_version.clone());
-        }
-        self.database
-            .insert_backfill_versions(
-                before_version_id,
-                manifests.into_iter().map(|(v, path)| {
-                    Ok((
-                        v.res_version.as_str(),
-                        v.client_version.as_str(),
-                        fs::read_to_string(path)?,
-                    ))
-                }),
-            )
-            .await?;
-        let resources = versions
-            .iter()
-            .map(|v| v.res_version.clone())
-            .collect::<Vec<_>>();
-        self.database.pending_listed_versions(&resources).await
-    }
-
-    async fn fetch_manifest(&self, remote: &RemoteVersion) -> AppResult<String> {
-        let hot_update_list = self.ak_api.get_hot_update_list(&remote.res_version).await?;
-        HotUpdateList::new(&hot_update_list)?;
-        Ok(hot_update_list)
-    }
-
-    async fn save_version(&self, remote: &RemoteVersion) -> AppResult<()> {
-        let hot_update_list = self.fetch_manifest(remote).await?;
-        let id = self
-            .database
-            .create_version(VersionRow {
-                id: None,
-                res: remote.res_version.clone(),
-                client: remote.client_version.clone(),
-                hot_update_list,
-                is_ready: false,
-                asset_mapping_status: AssetMappingStatus::Pending,
-            })
-            .await?;
-        info!(id, "new version created and ready for download");
-        Ok(())
     }
 }

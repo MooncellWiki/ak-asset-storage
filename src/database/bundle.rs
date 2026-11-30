@@ -17,8 +17,7 @@ pub struct BundleFilter {
 impl Database {
     pub async fn create_bundle(&self, bundle: BundleRow) -> AppResult<i32> {
         let row = query!(
-            "INSERT INTO bundles (path, version, file) VALUES ($1, $2, $3)
-             ON CONFLICT (path, version, file) DO UPDATE SET path = EXCLUDED.path RETURNING id",
+            "INSERT INTO bundles (path, version, file) VALUES ($1, $2, $3) RETURNING id",
             bundle.path.as_str(),
             bundle.version_id,
             bundle.file_id
@@ -97,10 +96,12 @@ WHERE
         query_as!(
             BundleDetails,
             r#"
-WITH matches AS NOT MATERIALIZED (
+WITH hash_file AS (
+    SELECT id FROM files WHERE hash = $2::bpchar
+), matches AS NOT MATERIALIZED (
     SELECT id, version, path, file FROM bundles
     WHERE ($1::varchar IS NULL OR path LIKE CONCAT('%', $1, '%'))
-      AND ($2::bpchar IS NULL OR file = (SELECT id FROM files WHERE hash = $2))
+      AND ($2 IS NULL OR file = (SELECT id FROM hash_file))
       AND ($3::int IS NULL OR file = $3)
 )
 SELECT b.id AS "id!", b.path AS "path!", b.file AS "file_id!", v.id AS "version_id!",
@@ -115,7 +116,8 @@ CROSS JOIN LATERAL (
      ORDER BY path, id LIMIT $8)
 ) b
 JOIN files f ON f.id = b.file
-WHERE ($4::int IS NULL OR v.id = $4)
+WHERE ($2 IS NULL OR EXISTS (SELECT 1 FROM hash_file))
+  AND ($4::int IS NULL OR v.id = $4)
   AND ($5 IS NULL OR v.sort_id <= (SELECT sort_id FROM versions WHERE id = $5))
 ORDER BY v.sort_id DESC, b.path, b.id
 LIMIT $8
