@@ -12,7 +12,7 @@ pub struct S3Storage {
     store: AmazonS3,
 }
 
-fn launcher_blob_path(hash: &str) -> String {
+pub(crate) fn launcher_blob_path(hash: &str) -> String {
     format!(
         "launcher/blobs/{}/{}/{}",
         &hash[..2],

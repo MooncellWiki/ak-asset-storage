@@ -1,6 +1,6 @@
 //! MCP (Model Context Protocol) server: read-only query tools exposing the
 //! same data as the REST API (versions, manifest tree, bundles, story
-//! resources, extracted asset tree with download URLs) to AI clients over
+//! resources, extracted asset tree, PC launcher archive) to AI clients over
 //! Streamable HTTP at `/mcp`.
 
 use crate::{
@@ -8,6 +8,7 @@ use crate::{
     api::{
         cursor::{self, ResourceCursor, UsageCursor},
         error::WebError,
+        launcher,
         metrics::McpMetrics,
         state::AppState,
         story,
@@ -15,11 +16,13 @@ use crate::{
     },
     database::{
         bundle::BundleFilter,
+        launcher::LauncherFile,
         model::VersionSummary,
         row::{AssetMappingStatus, StoryResourceType, VersionRow},
     },
     external::{
         gamedata::{GamedataStatus, SearchPrefixError},
+        s3::launcher_blob_path,
         torappu::TorappuClient,
         types::AssetEntry,
     },
@@ -66,6 +69,8 @@ This server indexes Arknights game assets.
   (e.g. with jq) instead of loading a whole table into context. Pick a
   version whose `gamedataStatus` is `ready` (`list_versions` with
   `gamedata_ready_only`): `unmarked` versions may be mid-extraction.
+- For original PC installation files, get a release id from `list_launcher_releases`,
+  then call `list_launcher_files`. Archived files include a download `url`.
 - `get_item_demand` looks up demand by Chinese item name (e.g. `固源岩`).
 All tools are read-only.";
 
@@ -188,6 +193,14 @@ struct SearchFilesParams {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct ListLauncherFilesParams {
+    /// Numeric PC release id from `list_launcher_releases`.
+    release_id: i64,
+    #[serde(flatten)]
+    query: launcher::FileQuery,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct ListStoryResourcesParams {
     /// Restrict to one resource type: `background`, `image`, `item` or `character`.
     resource_type: Option<String>,
@@ -270,6 +283,21 @@ struct McpSearchResults {
     /// The prefix actually applied, after resolving `gamedata/latest`.
     #[serde(skip_serializing_if = "Option::is_none")]
     path_prefix: Option<String>,
+}
+
+#[derive(Serialize)]
+struct McpLauncherFile {
+    #[serde(flatten)]
+    file: LauncherFile,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    url: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct McpLauncherFilePage {
+    files: Vec<McpLauncherFile>,
+    next_after: Option<String>,
 }
 
 /// Wraps an unbounded query result, cutting it at `limit` so a single tool
@@ -857,6 +885,61 @@ impl AkAssetMcpServer {
                 .collect(),
             truncated: entries.truncated,
             path_prefix,
+        })
+    }
+
+    /// List PC launcher releases and archive progress, newest package version first.
+    /// Use a release's `id` with `list_launcher_files`. Set `pending` to true for
+    /// incomplete releases only. Pass `nextBefore` as `before` with the same filter
+    /// to get the next page. The limit is 1-200 (default 100).
+    #[tool]
+    async fn list_launcher_releases(
+        &self,
+        Parameters(query): Parameters<launcher::ReleaseQuery>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let page = launcher::list_releases_page(&self.state.database, query)
+            .await
+            .map_err(|error| mcp_error(&error))?;
+        json_result(page)
+    }
+
+    /// List original installation files for one PC launcher release, including
+    /// files still being archived. Archived files include a download `url`.
+    /// Filter by a literal, case-sensitive path substring `q`. Pass `nextAfter`
+    /// as `after` with the same release and filter to get the next page.
+    /// The limit is 1-200 (default 100).
+    #[tool]
+    async fn list_launcher_files(
+        &self,
+        Parameters(params): Parameters<ListLauncherFilesParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let ListLauncherFilesParams { release_id, query } = params;
+        ensure_no_nul("after", query.after.as_deref().unwrap_or_default())?;
+        ensure_no_nul("q", query.q.as_deref().unwrap_or_default())?;
+        let Some(page) = launcher::list_files_page(&self.state.database, release_id, query)
+            .await
+            .map_err(|error| mcp_error(&error))?
+        else {
+            return Ok(not_found(format!(
+                "PC launcher release {release_id} not found; call list_launcher_releases for ids"
+            )));
+        };
+
+        let host = self.state.settings.server.host.trim_end_matches('/');
+        let files = page
+            .files
+            .into_iter()
+            .map(|file| McpLauncherFile {
+                url: file
+                    .sha256
+                    .as_deref()
+                    .map(|hash| format!("{host}/storage/{}", launcher_blob_path(hash))),
+                file,
+            })
+            .collect();
+        json_result(McpLauncherFilePage {
+            files,
+            next_after: page.next_after,
         })
     }
 

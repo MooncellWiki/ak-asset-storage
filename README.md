@@ -205,6 +205,13 @@ Set `[mcp] enable = true` to expose the read-only query tools at `/mcp` (Streama
   `server.host` (`/assets/...` for `raw/`, `/gamedata/...` for `gamedata/`).
   `search_files` takes `path_prefix` to search one subtree; `gamedata/latest/` resolves
   to the version the alias links to.
+- `list_launcher_releases` lists PC releases and archive progress. Set `pending=true`
+  to filter for incomplete releases. Pass `nextBefore` as `before` to continue with
+  the same filter.
+  `list_launcher_files` takes the resulting `id` as `release_id` and lists the original
+  installation files. Filter by a literal, case-sensitive path substring `q` and continue with
+  `nextAfter` as `after`. Both tools accept `limit` (1–200, default 100).
+  Archived files include a public download `url` under `/storage/launcher/blobs/`.
 - MCP never returns file contents: clients download a file's `url` and extract what they
   need themselves (gamedata tables are several MB each).
 
