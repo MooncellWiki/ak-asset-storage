@@ -38,6 +38,7 @@
     <KindToggles
       v-model="kinds"
       :counts="loadState === 'ready' ? counts : undefined"
+      show-moves
     />
     <template #end>
       <AkSearch
@@ -56,7 +57,7 @@
     show-icon
   >
     {{ unfinished.join("、") }}
-    还没下载完，这里只有已入库的部分，新增和删除的数量不准。
+    还没下载完，这里只有已入库的部分，新增、移动和删除可能与下载完成后不同。
   </AkMessage>
 
   <AkEmpty v-if="state === 'error'" code="503" title="暂时拿不到版本列表">
@@ -133,8 +134,8 @@
       <ChangeTable
         v-else
         :rows="pageRows"
-        :selected="bundle"
-        @select="setQuery({ bundle: $event })"
+        :selected="selectedBundle"
+        @select="selectTableChange"
       />
       <template v-if="rows.length > PAGE_SIZE" #foot>
         <span class="diff-dim">{{ range }}</span>
@@ -147,14 +148,17 @@
       </template>
     </PaneBox>
 
-    <template v-if="detail && bundle && pair.right" #detail>
+    <template
+      v-if="selectedBundle && loadState === 'ready' && pair.right"
+      #detail
+    >
       <BundleDetail
-        :path="bundle"
+        :path="selectedBundle"
         :left="pair.left"
         :right="pair.right"
-        :before="detail.before"
-        :after="detail.after"
-        :kind="detail.kind"
+        :before="selectedChange?.old"
+        :after="selectedChange?.new"
+        :kind="selectedChange?.kind"
         @close="setQuery({ bundle: undefined })"
       />
     </template>
@@ -181,6 +185,7 @@ import BundleDetail from "~/components/diff/BundleDetail.vue";
 import {
   buildChangeTree,
   changeFileId,
+  changeTreePaths,
   useChangeFilters,
 } from "~/components/diff/changes";
 import ChangeTable from "~/components/diff/ChangeTable.vue";
@@ -314,6 +319,25 @@ const dir = computed(() =>
 const bundle = computed(() =>
   typeof route.query.bundle === "string" ? route.query.bundle : undefined,
 );
+
+const selectedChange = computed(() => {
+  const path = bundle.value;
+  if (!path) return undefined;
+  return (
+    changes.value.find((c) => c.path === path) ??
+    changes.value.find((c) => c.kind === "mov" && c.old.path === path)
+  );
+});
+const selectedBundle = computed(
+  () => selectedChange.value?.path ?? bundle.value,
+);
+const treeBundle = computed(() => {
+  const change = selectedChange.value;
+  if (change && bundle.value && changeTreePaths(change).includes(bundle.value))
+    return bundle.value;
+  return selectedBundle.value;
+});
+
 const expanded = ref(new Set<string>([""]));
 function toggle(path: string, open = !expanded.value.has(path)) {
   const next = new Set(expanded.value);
@@ -331,11 +355,13 @@ watch(
   { immediate: true },
 );
 /** The tree highlights whatever was picked last: a directory or a bundle. */
-const treeSelected = ref(bundle.value ? changeFileId(bundle.value) : dir.value);
+const treeSelected = ref(
+  treeBundle.value ? changeFileId(treeBundle.value) : dir.value,
+);
 watch(dir, (d) => {
   treeSelected.value = d;
 });
-watch(bundle, (b) => {
+watch(treeBundle, (b) => {
   if (b) treeSelected.value = changeFileId(b);
 });
 function onTreeSelect(node: TreeNode) {
@@ -345,15 +371,19 @@ function onTreeSelect(node: TreeNode) {
 
 // ── table: changes in the selected directory, added first ──
 const withSubdirs = ref(true);
-const rows = computed(() => {
+function inDir(path: string) {
   const d = dir.value;
-  const inDir = (c: Change) =>
-    withSubdirs.value
-      ? d === "" || c.path.startsWith(`${d}/`)
-      : parentPath(c.path) === d;
-  const order = { add: 0, chg: 1, rem: 2, same: 3 };
+  return withSubdirs.value
+    ? d === "" || path.startsWith(`${d}/`)
+    : parentPath(path) === d;
+}
+function selectTableChange(change: Change) {
+  setQuery({ bundle: changeTreePaths(change).find(inDir) });
+}
+const rows = computed(() => {
+  const order = { add: 0, chg: 1, mov: 2, rem: 3, same: 4 };
   return visible.value
-    .filter(inDir)
+    .filter((c) => changeTreePaths(c).some(inDir))
     .sort((a, b) => order[a.kind] - order[b.kind]);
 });
 const page = ref(1);
@@ -382,14 +412,6 @@ const dirSegments = computed<PathSegment[]>(() => {
     });
   });
   return segments;
-});
-
-// ── detail: the selected bundle, changed or not ──
-const detail = computed(() => {
-  const path = bundle.value;
-  if (!path || loadState.value !== "ready") return undefined;
-  const change = changes.value.find((c) => c.path === path);
-  return { kind: change?.kind, before: change?.old, after: change?.new };
 });
 
 const sameVersion = computed(

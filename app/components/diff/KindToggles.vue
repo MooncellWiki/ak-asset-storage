@@ -1,7 +1,12 @@
 <template>
-  <div class="kinds" role="group" aria-label="变更类型">
+  <div
+    class="kinds"
+    :class="{ 'kinds--moves': showMoves }"
+    role="group"
+    aria-label="变更类型"
+  >
     <button
-      v-for="k in KINDS"
+      v-for="k in kinds"
       :key="k"
       type="button"
       class="kinds__kind"
@@ -16,18 +21,25 @@
 </template>
 
 <script setup lang="ts">
+import { computed } from "vue";
 import { KIND_LABEL } from "~/common/bundles";
 import { formatCount } from "~/common/utils";
 import type { ChangeKind } from "~/common/bundles";
 
 /**
- * Added / modified / removed / unchanged toggles. Each cell is its own colour:
+ * Change-kind toggles. Each cell is its own colour:
  * pressed = tinted with the colour, released = grey with the count struck out.
  */
-defineProps<{ counts?: Record<ChangeKind, number> }>();
+const props = defineProps<{
+  counts?: Record<ChangeKind, number>;
+  showMoves?: boolean;
+}>();
 const model = defineModel<Record<ChangeKind, boolean>>({ required: true });
 
-const KINDS: ChangeKind[] = ["add", "chg", "rem", "same"];
+const KINDS: ChangeKind[] = ["add", "chg", "mov", "rem", "same"];
+const kinds = computed(() =>
+  KINDS.filter((kind) => kind !== "mov" || props.showMoves),
+);
 </script>
 
 <style scoped lang="scss">
@@ -89,17 +101,39 @@ const KINDS: ChangeKind[] = ["add", "chg", "rem", "same"];
     }
   }
 
-  @media (max-width: 359px) {
-    display: grid;
-    grid-template-columns: repeat(2, 1fr);
-    flex-basis: 100%;
+  @media (max-width: 479px) {
+    &--moves {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      flex-basis: 100%;
 
-    &__kind:nth-child(3) {
-      border-left: 0;
+      .kinds__kind:nth-child(4) {
+        border-left: 0;
+      }
+
+      .kinds__kind:nth-child(n + 4) {
+        border-top: 1px solid var(--ak-border);
+      }
+
+      .kinds__kind:last-child {
+        grid-column: span 2;
+      }
     }
+  }
 
-    &__kind:nth-child(n + 3) {
-      border-top: 1px solid var(--ak-border);
+  @media (max-width: 359px) {
+    &:not(.kinds--moves) {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      flex-basis: 100%;
+
+      .kinds__kind:nth-child(3) {
+        border-left: 0;
+      }
+
+      .kinds__kind:nth-child(n + 3) {
+        border-top: 1px solid var(--ak-border);
+      }
     }
   }
 }

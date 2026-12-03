@@ -8,17 +8,19 @@ import type { TreeNode } from "~/components/tree/model";
 interface PathChange {
   path: string;
   kind: ChangeKind;
+  old?: { path: string };
 }
 
 const DEFAULT_KINDS: Record<ChangeKind, boolean> = {
   add: true,
   chg: true,
+  mov: true,
   rem: true,
   same: false,
 };
 
 function emptyCounts(): Record<ChangeKind, number> {
-  return { add: 0, chg: 0, rem: 0, same: 0 };
+  return { add: 0, chg: 0, mov: 0, rem: 0, same: 0 };
 }
 
 export function useChangeFilters<T extends PathChange>(changes: Ref<T[]>) {
@@ -28,7 +30,11 @@ export function useChangeFilters<T extends PathChange>(changes: Ref<T[]>) {
   const matched = computed(() => {
     const needle = q.value.trim().toLowerCase();
     return needle
-      ? changes.value.filter((c) => c.path.toLowerCase().includes(needle))
+      ? changes.value.filter(
+          (c) =>
+            c.path.toLowerCase().includes(needle) ||
+            (c.kind === "mov" && c.old?.path.toLowerCase().includes(needle)),
+        )
       : changes.value;
   });
   const counts = computed(() => {
@@ -50,6 +56,14 @@ export function useChangeFilters<T extends PathChange>(changes: Ref<T[]>) {
 
 // A path can be a file in one release and a directory in another.
 export const changeFileId = (path: string) => `\0${path}`;
+
+/** A rename has one tree leaf; a cross-directory move has one in each directory. */
+export function changeTreePaths(change: PathChange): string[] {
+  const old = change.kind === "mov" ? change.old : undefined;
+  if (old && parentPath(old.path) !== parentPath(change.path))
+    return [change.path, old.path];
+  return [change.path];
+}
 
 interface ChangeDirectory {
   node: TreeNode & { counts: Record<ChangeKind, number> };
@@ -78,22 +92,28 @@ export function buildChangeTree(changes: PathChange[]) {
   }
 
   const root = directory("");
-  for (const { path, kind } of changes) {
-    const parent = parentPath(path);
-    directory(parent).files.push({
-      id: changeFileId(path),
-      name: splitPath(path).name,
-      path,
-      isDir: false,
-      mark: kind,
-    });
-    for (let p = parent; p; p = parentPath(p)) directory(p).node.counts[kind]++;
-    root.node.counts[kind]++;
+  for (const change of changes) {
+    const ancestors = new Set<string>();
+    for (const path of changeTreePaths(change)) {
+      const parent = parentPath(path);
+      directory(parent).files.push({
+        id: changeFileId(path),
+        name: splitPath(path).name,
+        path,
+        isDir: false,
+        mark: change.kind,
+      });
+      for (let p = parent; p && !ancestors.has(p); p = parentPath(p))
+        ancestors.add(p);
+    }
+    for (const p of ancestors) directory(p).node.counts[change.kind]++;
+    root.node.counts[change.kind]++;
   }
 
   const children = new Map<string, TreeNode[]>();
   for (const [path, { dirs, files }] of directories) {
     dirs.sort((a, b) => (a.name < b.name ? -1 : 1));
+    files.sort((a, b) => (a.name < b.name ? -1 : 1));
     children.set(path, [...dirs, ...files]);
   }
   return {

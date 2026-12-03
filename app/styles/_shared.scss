@@ -48,6 +48,11 @@ $bp-phone: 639px;
     --_bg: var(--ak-warning-bg);
   }
 
+  &.is-mov {
+    --_c: var(--ak-info);
+    --_bg: var(--ak-info-bg);
+  }
+
   &.is-rem {
     --_c: var(--ak-danger);
     --_bg: var(--ak-danger-bg);

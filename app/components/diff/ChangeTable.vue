@@ -17,12 +17,16 @@
           class="changes__row"
           :class="[`is-${c.kind}`, { 'is-selected': c.path === selected }]"
           :aria-selected="c.path === selected"
-          @click="emit('select', c.path)"
+          @click="emit('select', c)"
         >
           <td class="changes__mark"><ChangeMark :kind="c.kind" /></td>
-          <td class="changes__path" :title="c.path">
+          <td
+            class="changes__path"
+            :title="c.kind === 'mov' ? `${c.old.path} → ${c.path}` : c.path"
+          >
             <span>{{ splitPath(c.path).dir }}</span
             >{{ splitPath(c.path).name }}
+            <span v-if="c.kind === 'mov'">← {{ c.old.path }}</span>
           </td>
           <td class="changes__num">{{ formatSize(size(c)) }}</td>
           <td
@@ -70,16 +74,16 @@ import type { Change } from "~/common/bundles";
 
 /** Changed bundles: mark, two-line path (directory small, file name), size, size change. */
 defineProps<{ rows: Change[]; selected?: string }>();
-const emit = defineEmits<{ select: [path: string] }>();
+const emit = defineEmits<{ select: [change: Change] }>();
 
 function size(c: Change) {
-  return (c.new ?? c.old)!.fileSize;
+  return (c.new ?? c.old).fileSize;
 }
 function delta(c: Change) {
   return c.new!.fileSize - c.old!.fileSize;
 }
 function save(c: Change) {
-  const b = (c.new ?? c.old)!;
+  const b = c.new ?? c.old;
   download(storageUrl(b.fileHash), bundleFilename(b));
 }
 </script>

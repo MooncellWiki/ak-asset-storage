@@ -44,6 +44,9 @@
             >
               {{ b.versionRes }}
             </RouterLink>
+            <small v-if="kind === 'mov'" class="detail__dim" :title="b.path">
+              {{ b.path === before?.path ? "旧路径" : "新路径" }}
+            </small>
           </td>
           <td class="detail__num">{{ formatSize(b.fileSize) }}</td>
         </tr>
@@ -101,12 +104,14 @@ const { byId, previous } = useVersions();
 
 const beforeSide = computed(() => ({
   version: props.left?.resVersion ?? "—",
+  path: props.kind === "mov" ? props.before?.path : undefined,
   size: props.before?.fileSize,
   hash: props.before?.fileHash,
   missing: props.left ? "这一版没有" : "此前没有",
 }));
 const afterSide = computed(() => ({
   version: props.right.resVersion,
+  path: props.kind === "mov" ? props.after?.path : undefined,
   size: props.after?.fileSize,
   hash: props.after?.fileHash,
 }));
@@ -121,14 +126,18 @@ const historyFailed = ref(false);
 const showAll = ref(false);
 let request = 0;
 watch(
-  () => props.path,
-  async (path) => {
+  [() => props.path, () => beforeSide.value.path],
+  async ([path, oldPath]) => {
     const seq = ++request;
     history.value = undefined;
     historyFailed.value = false;
     showAll.value = false;
     try {
-      const rows = await loadBundleHistory(path);
+      const paths = oldPath && oldPath !== path ? [path, oldPath] : [path];
+      const histories = await Promise.all(paths.map(loadBundleHistory));
+      const rows = histories
+        .flat()
+        .sort((a, b) => b.versionRes.localeCompare(a.versionRes));
       if (seq === request) history.value = rows;
     } catch {
       if (seq === request) historyFailed.value = true;
@@ -142,7 +151,7 @@ const shownHistory = computed(() =>
 
 function historyLink(b: Bundle) {
   const v = byId(b.versionId);
-  return diffLink(previous(v), v, { bundle: props.path });
+  return diffLink(previous(v), v, { bundle: b.path });
 }
 </script>
 
