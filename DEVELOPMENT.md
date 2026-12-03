@@ -108,6 +108,57 @@ ak-asset-job-dev` 查看事件,先补建账号;无需扩大 launcher 的 RBAC �
 
 ## 常用命令
 
+### 补录历史资源版本
+
+先部署按资源版本名排序的 backend 和 worker，并更新按接口顺序读取版本列表的 Ptilopsis Bot。Android 资源版本名以 `YY-MM-DD-HH-MM-SS` 开头，数据库按完整的 `res` 从小到大排列版本。API、外键和分页游标用 `id` 引用版本。
+
+在运行 `psql` 的机器上，将该版本的原始清单保存为 `hot_update_list.json`。清单可以从 `<asset_url>/<res>/hot_update_list.json` 或历史归档取得。确认 worker 配置的 `[ak].asset_url` 能提供该版本的 bundle。历史清单缺少 `versionId` 时，用归档路径或下载记录核对资源版本。清单错配可能让 worker 沿用上一版的 bundle 并将补录版本标为就绪。
+
+将下面的 `res` 和 `client` 改为实际值，在清单所在目录执行，`DATABASE_URL` 指向目标 PostgreSQL 库。Python 3 先核对清单声明的版本和 worker 读取的每条 bundle 记录，校验通过后才启动 `psql`。
+
+```bash
+res='待补资源版本'
+client='对应客户端版本'
+
+python3 - "$res" <<'PY' &&
+import json
+import sys
+
+with open("hot_update_list.json", encoding="utf-8") as f:
+    manifest = json.load(f)
+if not isinstance(manifest, dict) or not isinstance(manifest.get("abInfos"), list):
+    sys.exit("清单必须包含 abInfos 数组")
+if "versionId" in manifest and manifest["versionId"] != sys.argv[1]:
+    sys.exit(f"清单 versionId {manifest['versionId']!r} 与待补 res {sys.argv[1]!r} 不一致")
+for i, entry in enumerate(manifest["abInfos"]):
+    if not isinstance(entry, dict):
+        sys.exit(f"abInfos[{i}] 必须是对象")
+    for key in ("name", "hash", "md5"):
+        if not isinstance(entry.get(key), str):
+            sys.exit(f"abInfos[{i}].{key} 必须是字符串")
+    for key in ("abSize", "totalSize"):
+        size = entry.get(key)
+        if type(size) is not int or not 0 <= size < 2**64:
+            sys.exit(f"abInfos[{i}].{key} 必须是 64 位无符号整数")
+PY
+psql -X "$DATABASE_URL" -v ON_ERROR_STOP=1 -v res="$res" -v client="$client" <<'SQL'
+\set manifest `cat hot_update_list.json`
+INSERT INTO versions (res, client, hot_update_list, is_ready)
+VALUES (:'res', :'client', :'manifest'::json::text, false)
+RETURNING id, res;
+SQL
+```
+
+可以按任意顺序补录多个版本，`res` 的唯一约束会拒绝重复版本。worker 启动时按资源版本名从旧到新处理所有 `is_ready = false` 的版本。空闲的 worker 会在发现线上新版时重新扫描，要立即处理可以在插入后重启 worker。生产集群使用 `kubectl -n ak-asset-storage rollout restart deployment/worker`。用下面的查询查看版本顺序和下载状态。
+
+```sql
+SELECT id, res, client, is_ready FROM versions ORDER BY res COLLATE "C";
+```
+
+历史版本与线上版本共用下载队列。历史归档缺包时，worker 每分钟重试，后面的版本会等待。补齐源文件后 worker 会继续归档。worker 会归档原始 bundle。需要历史 gamedata 时，请在单独的 Torappu 存储目录解包，以免改动线上 `gamedata/latest`。
+
+### 本地开发
+
 完成上面的一次性准备后，运行 `just dev` 即可在 tmux 两个窗格里启动
 server 和前端，默认不启动 worker；需要时可使用下方命令单独启动 worker。
 首次创建会话前会执行数据库迁移、前端构建和后端编译；

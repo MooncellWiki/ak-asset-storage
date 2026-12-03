@@ -1,5 +1,8 @@
-use crate::support::{BundleDetails, TestEnv, VersionDetails, VersionSummary};
-use std::collections::HashMap;
+use crate::support::{
+    self, BundleDetails, BundleListResponse, TestEnv, VersionDetails, VersionSummary,
+};
+use ak_asset_storage::database::row::AssetMappingStatus;
+use std::{collections::HashMap, time::Duration};
 
 #[tokio::test]
 #[ignore = "e2e: requires PostgreSQL, RustFS, rc and plocate; see e2e/README.md"]
@@ -76,4 +79,140 @@ async fn seed_two_versions_then_query_real_server() {
     env.assert_s3_state().await;
 
     env.shutdown().await;
+}
+
+#[tokio::test]
+#[ignore = "e2e: requires PostgreSQL, RustFS, rc and plocate; see e2e/README.md"]
+async fn worker_archives_a_manually_inserted_version_in_release_order() {
+    let env = TestEnv::bootstrap().await;
+    let database = support::connect_database().await;
+    let older = &env.fixture.versions[0];
+    let newer = &env.fixture.versions[1];
+
+    let mut worker = support::spawn_worker(env.config_path(), None, 1);
+    support::wait_for_ready_version(&database, Duration::from_mins(1))
+        .await
+        .unwrap();
+    worker.kill().await.unwrap();
+    let (_, first_page): (_, BundleListResponse) =
+        env.get_json("/api/v1/bundle?path=.ab&limit=2").await;
+
+    let historical_id = sqlx::query_scalar!(
+        "INSERT INTO versions (res, client, hot_update_list, is_ready)
+         VALUES ($1, $2, $3, false) RETURNING id",
+        older.res_version,
+        older.client_version,
+        older.hot_update_list,
+    )
+    .fetch_one(database.pool())
+    .await
+    .unwrap();
+    // The upstream still reports the version already archived. Startup alone must drain the queue.
+    let mut worker = support::spawn_worker(env.config_path(), None, 1);
+    support::wait_for(
+        Duration::from_mins(1),
+        Duration::from_millis(100),
+        || async {
+            database
+                .get_version_by_id(historical_id)
+                .await
+                .unwrap()
+                .unwrap()
+                .is_ready
+        },
+    )
+    .await
+    .unwrap();
+    worker.kill().await.unwrap();
+
+    let (status, versions): (_, Vec<VersionSummary>) = env.get_json("/api/v1/version").await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    let [historical, latest] = versions.as_slice() else {
+        panic!("expected exactly two versions: {versions:?}");
+    };
+    assert_eq!(historical.id, historical_id);
+    assert_eq!(historical.res_version, older.res_version);
+    assert_eq!(latest.res_version, newer.res_version);
+    assert!(historical.id > latest.id);
+    assert!(historical.is_ready && latest.is_ready);
+    assert_eq!(
+        database.get_latest_version().await.unwrap().unwrap().id,
+        Some(latest.id)
+    );
+    for id in [historical.id, latest.id] {
+        database
+            .set_asset_mapping_status(id, AssetMappingStatus::Ready)
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        database
+            .get_latest_ready_version()
+            .await
+            .unwrap()
+            .unwrap()
+            .id,
+        Some(latest.id)
+    );
+
+    assert_bundle_pages_after_backfill(&env, [(latest, newer), (historical, older)], first_page)
+        .await;
+    env.shutdown().await;
+}
+
+async fn assert_bundle_pages_after_backfill(
+    env: &TestEnv,
+    versions: [(&VersionSummary, &support::FixtureVersion); 2],
+    first_page: BundleListResponse,
+) {
+    let bundles = env.get_all_bundle_pages("path=.ab").await;
+    let expected = versions
+        .into_iter()
+        .flat_map(|(version, fixture)| {
+            fixture
+                .bundle_names
+                .iter()
+                .map(|path| (version.id, path.as_str()))
+        })
+        .collect::<Vec<_>>();
+    let actual = bundles
+        .iter()
+        .map(|bundle| (bundle.version_id, bundle.path.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(actual, expected);
+    let cursor = first_page.next_cursor.unwrap();
+    let (_, continued): (_, BundleListResponse) = env
+        .get_json(&format!(
+            "/api/v1/bundle?path=.ab&limit=200&cursor={cursor}"
+        ))
+        .await;
+    let resumed: Vec<_> = first_page
+        .bundles
+        .iter()
+        .chain(&continued.bundles)
+        .map(|b| b.id)
+        .collect();
+    assert_eq!(resumed, bundles.iter().map(|b| b.id).collect::<Vec<_>>());
+    let file = &bundles[0];
+    let expected: Vec<_> = bundles
+        .iter()
+        .filter(|b| b.file_id == file.file_id)
+        .map(|b| b.id)
+        .collect();
+    for filter in [
+        format!("file={}", file.file_id),
+        format!("hash={}", file.file_hash),
+        format!("file={}&hash={}", file.file_id, file.file_hash),
+    ] {
+        let page = env.get_all_bundle_pages(&filter).await;
+        assert_eq!(page.iter().map(|b| b.id).collect::<Vec<_>>(), expected);
+    }
+    let other = bundles.iter().find(|b| b.file_id != file.file_id).unwrap();
+    for filter in [
+        format!("file={}", i32::MAX),
+        format!("hash={}", "0".repeat(64)),
+        format!("file={}&hash={}", other.file_id, file.file_hash),
+    ] {
+        assert!(env.get_all_bundle_pages(&filter).await.is_empty());
+    }
 }
