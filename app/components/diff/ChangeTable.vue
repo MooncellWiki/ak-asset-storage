@@ -17,7 +17,7 @@
           class="changes__row"
           :class="[`is-${c.kind}`, { 'is-selected': c.path === selected }]"
           :aria-selected="c.path === selected"
-          @click="emit('select', c.path)"
+          @click="emit('select', c)"
         >
           <td class="changes__mark"><ChangeMark :kind="c.kind" /></td>
           <td
@@ -74,7 +74,7 @@ import type { Change } from "~/common/bundles";
 
 /** Changed bundles: mark, two-line path (directory small, file name), size, size change. */
 defineProps<{ rows: Change[]; selected?: string }>();
-const emit = defineEmits<{ select: [path: string] }>();
+const emit = defineEmits<{ select: [change: Change] }>();
 
 function size(c: Change) {
   return (c.new ?? c.old).fileSize;
