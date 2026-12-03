@@ -62,8 +62,11 @@ Main sections:
 [server]
 binding = "localhost"
 port = 5150
-host = "http://localhost"
+host = "http://localhost:5150"
 ```
+
+MCP uses `server.host` to build download links. Set it to the public gateway serving
+`/storage` to enable archive downloads. `just dev` sets it to the Vite proxy on port 25173.
 
 ### Database
 
@@ -81,6 +84,11 @@ connection_timeout_seconds = 30
 asset_url = "https://ak.hycdn.cn/assetbundle/official/Android/assets"
 conf_url = "https://ak-conf.hypergryph.com/config/prod/official/Android"
 ```
+
+`GET /api/v1/version` returns Android releases from oldest to newest by sorting
+the full `resVersion` bytewise. Its timestamp prefix is `YY-MM-DD-HH-MM-SS`.
+The last entry is the latest release. A historical import can have a higher
+numeric ID. [Manual historical version insertion](DEVELOPMENT.md#补录历史资源版本)
 
 ### PC launcher archive
 
@@ -205,6 +213,16 @@ Set `[mcp] enable = true` to expose the read-only query tools at `/mcp` (Streama
   `server.host` (`/assets/...` for `raw/`, `/gamedata/...` for `gamedata/`).
   `search_files` takes `path_prefix` to search one subtree; `gamedata/latest/` resolves
   to the version the alias links to.
+- `list_launcher_releases` lists PC releases and archive progress. Set `pending=true`
+  to filter for incomplete releases. Pass `nextBefore` as `before` to continue with
+  the same filter.
+  `list_launcher_files` takes the resulting `id` as `release_id` and lists the original
+  installation files. Filter by a literal, case-sensitive path substring `q` and continue with
+  `nextAfter` as `after`. Both tools accept `limit` (1–200, default 100).
+  Archived files include a download `url` under `<server.host>/storage/launcher/blobs/`.
+  For a failed file, `lastError` contains a generic message. `attempts` and
+  `retriesExhausted` report the retry state. The worker logs the detailed error.
+- Invalid arguments for a registered tool return a tool result with `isError: true`.
 - MCP never returns file contents: clients download a file's `url` and extract what they
   need themselves (gamedata tables are several MB each).
 

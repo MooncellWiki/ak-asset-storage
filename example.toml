@@ -19,8 +19,8 @@ format = "compact"
 # Web server configuration
 [server]
 port = 5150
-# Public base URL; MCP file results link to <host>/assets/... and
-# <host>/gamedata/...
+# Public base URL used by MCP download links. For archived files, use the
+# gateway serving /storage. The just dev configuration uses Vite on port 25173.
 host = "http://localhost:5150"
 
 # Mailer Configuration

@@ -87,7 +87,9 @@ impl Database {
 
     pub async fn get_latest_version(&self) -> AppResult<Option<VersionRow>> {
         let result = sqlx::query!(
-            "SELECT id, res, client, is_ready, hot_update_list, asset_mapping_status AS \"asset_mapping_status!: AssetMappingStatus\" FROM versions ORDER BY id DESC LIMIT 1"
+            r#"SELECT id, res, client, is_ready, hot_update_list,
+                      asset_mapping_status AS "asset_mapping_status!: AssetMappingStatus"
+               FROM versions ORDER BY res COLLATE "C" DESC LIMIT 1"#
         )
         .fetch_optional(self.pool())
         .await
@@ -111,7 +113,10 @@ impl Database {
     /// like "resource does not exist".
     pub async fn get_latest_ready_version(&self) -> AppResult<Option<VersionRow>> {
         let result = sqlx::query!(
-            "SELECT id, res, client, is_ready, hot_update_list, asset_mapping_status AS \"asset_mapping_status!: AssetMappingStatus\" FROM versions WHERE asset_mapping_status = $1 ORDER BY id DESC LIMIT 1",
+            r#"SELECT id, res, client, is_ready, hot_update_list,
+                      asset_mapping_status AS "asset_mapping_status!: AssetMappingStatus"
+               FROM versions WHERE asset_mapping_status = $1
+               ORDER BY res COLLATE "C" DESC LIMIT 1"#,
             AssetMappingStatus::Ready as AssetMappingStatus
         )
         .fetch_optional(self.pool())
@@ -145,7 +150,9 @@ impl Database {
 
     pub async fn get_oldest_unready_version(&self) -> AppResult<Option<VersionRow>> {
         let result = sqlx::query!(
-            "SELECT id, res, client, is_ready, hot_update_list, asset_mapping_status AS \"asset_mapping_status!: AssetMappingStatus\" FROM versions WHERE is_ready = false ORDER BY id ASC LIMIT 1"
+            r#"SELECT id, res, client, is_ready, hot_update_list,
+                      asset_mapping_status AS "asset_mapping_status!: AssetMappingStatus"
+               FROM versions WHERE NOT is_ready ORDER BY res COLLATE "C" LIMIT 1"#
         )
         .fetch_optional(self.pool())
         .await
@@ -165,11 +172,13 @@ impl Database {
 
     pub(crate) async fn get_download_baseline(
         &self,
-        version_id: i32,
+        res: &str,
     ) -> AppResult<Option<(i32, String)>> {
         let baseline = sqlx::query!(
-            "SELECT id, hot_update_list FROM versions WHERE id < $1 AND is_ready = true ORDER BY id DESC LIMIT 1",
-            version_id
+            r#"SELECT id, hot_update_list FROM versions
+               WHERE is_ready AND res COLLATE "C" < $1
+               ORDER BY res COLLATE "C" DESC LIMIT 1"#,
+            res
         )
         .fetch_optional(self.pool())
         .await
@@ -204,7 +213,9 @@ impl Database {
     pub async fn query_versions(&self) -> AppResult<Vec<VersionSummary>> {
         query_as!(
             VersionSummary,
-            r#"SELECT id, client as "client_version", res as "res_version", is_ready, asset_mapping_status::text AS "asset_mapping_status!" FROM versions ORDER BY id ASC"#
+            r#"SELECT id, client AS client_version, res AS res_version, is_ready,
+                      asset_mapping_status::text AS "asset_mapping_status!"
+               FROM versions ORDER BY res COLLATE "C""#
         )
         .fetch_all(self.pool())
         .await

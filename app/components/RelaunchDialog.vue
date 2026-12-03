@@ -69,10 +69,13 @@ const token = ref("");
 const submitting = ref(false);
 const error = ref("");
 
-const prevOptions = computed(() => [
-  { label: "不对比（全量解包）", value: NO_PREVIOUS_VERSION },
-  ...versionOptions(versions.value.filter((v) => v.id < props.version.id)),
-]);
+const prevOptions = computed(() => {
+  const current = versions.value.findIndex((v) => v.id === props.version.id);
+  return [
+    { label: "不对比（全量解包）", value: NO_PREVIOUS_VERSION },
+    ...versionOptions(current < 0 ? [] : versions.value.slice(current + 1)),
+  ];
+});
 const prevVersion = computed(() =>
   typeof prevId.value === "number" ? byId(prevId.value) : undefined,
 );

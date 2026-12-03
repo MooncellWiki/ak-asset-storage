@@ -45,8 +45,8 @@ async fn create_version(database: &Database, res: &str, ab_infos: Vec<Value>) ->
 }
 
 /// `short.ab` gets a short MD5, which is never reused.
-async fn create_assets_version(database: &Database, res: &str, assets: &[(&str, &[u8])]) -> i32 {
-    let ab_infos = assets
+fn asset_infos(assets: &[(&str, &[u8])]) -> Vec<Value> {
+    assets
         .iter()
         .map(|&(name, bytes)| {
             let mut info = ab_info(name, bytes);
@@ -55,8 +55,7 @@ async fn create_assets_version(database: &Database, res: &str, assets: &[(&str, 
             }
             info
         })
-        .collect();
-    create_version(database, res, ab_infos).await
+        .collect()
 }
 
 /// A download service whose asset CDN serves `directory`.
@@ -126,12 +125,16 @@ async fn reuses_unchanged_bundle_before_download_and_retries_missing_assets() {
         ("short.ab", b"short1"),
         ("new.ab", b"new only"),
     ];
-    let old_id = create_assets_version(&database, "old", old_assets).await;
-    let new_id = create_assets_version(&database, "new", new_assets).await;
+    // A shared timestamp exercises ordering by the full resource name.
+    let old_res = "26-05-20-12-59-09-ffaabb";
+    let new_res = "26-05-20-12-59-09_001122";
+    let new_id = create_version(&database, new_res, asset_infos(new_assets)).await;
+    let old_id = create_version(&database, old_res, asset_infos(old_assets)).await;
+    assert!(old_id > new_id);
 
     let cdn = env.runtime_dir().join("cdn");
-    let old_dir = cdn.join("old");
-    let new_dir = cdn.join("new");
+    let old_dir = cdn.join(old_res);
+    let new_dir = cdn.join(new_res);
     fs::create_dir_all(&old_dir).unwrap();
     fs::create_dir_all(&new_dir).unwrap();
     for &(name, bytes) in old_assets {
