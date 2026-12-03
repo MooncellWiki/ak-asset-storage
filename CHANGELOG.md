@@ -2,9 +2,29 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.31.0] - 2026-12-03
+
+[05b689c](05b689ce1a6010d4849da15bcbd52eb3a3a6cb17)...[f4a4793](f4a47935fdcec3dfa2b3988c6ff3f5d1764f2f61)
+
+### 🚀 Features
+
+- 参照变更页重做 PC 归档界面 (#214) ([177f583](https://github.com/MooncellWiki/ak-asset-storage/commit/177f583932e402c60e74400bd1b3991cf5210447))
+- 按资源版本名排序并支持补录 Android 历史资源 (#217) ([06d45e9](https://github.com/MooncellWiki/ak-asset-storage/commit/06d45e904d74312206ccce99e5afd5b9b5f53873))
+- 列出 PC 归档版本和安装文件 (#218) ([9937396](https://github.com/MooncellWiki/ak-asset-storage/commit/9937396e5589cacfbdab3650a0c8a7df90c74ec3))
+- 支持不选上一版本重新解包 (#215) ([4b7fc10](https://github.com/MooncellWiki/ak-asset-storage/commit/4b7fc100cc06201e96712215d6cd2a07d84a3fed))
+
+### 🐛 Bug Fixes
+
+- 按节点类型请求清单详情 (#216) ([44afa66](https://github.com/MooncellWiki/ak-asset-storage/commit/44afa666d5bcd7cab54ae55d749d55adda7d188a))
+- 识别资源包移动 (#219) ([f4a4793](https://github.com/MooncellWiki/ak-asset-storage/commit/f4a47935fdcec3dfa2b3988c6ff3f5d1764f2f61))
+
+### ⚙️ Miscellaneous Tasks
+
+- Remove Claude Code Review workflow ([d6e1914](https://github.com/MooncellWiki/ak-asset-storage/commit/d6e191419483c7b0bc7188b2797f3b41aff5a9e0))
+
 ## [0.30.0] - 2026-11-14
 
-[d3f8232](d3f8232cf87a67919ad141272a4fad638151759a)...[f0d23e4](f0d23e487f61d02ad77b671ea0246b7dddfa9562)
+[d3f8232](d3f8232cf87a67919ad141272a4fad638151759a)...[05b689c](05b689ce1a6010d4849da15bcbd52eb3a3a6cb17)
 
 ### 🚀 Features
 
@@ -29,6 +49,7 @@ All notable changes to this project will be documented in this file.
 - 默认调用 Claude Code 内置审查 (#208) ([1d6ce48](https://github.com/MooncellWiki/ak-asset-storage/commit/1d6ce48dbe1e0c708ac0e04e8f290365ec36c4d1))
 - 改用 auto 权限模式和 xhigh，报告改动里所有可能的问题 (#211) ([88f7f55](https://github.com/MooncellWiki/ak-asset-storage/commit/88f7f55d35bbfa470a653eb5fb7b9a6d807a6f67))
 - Restrict cargo release to main ([f0d23e4](https://github.com/MooncellWiki/ak-asset-storage/commit/f0d23e487f61d02ad77b671ea0246b7dddfa9562))
+- Release 0.30.0 ([05b689c](https://github.com/MooncellWiki/ak-asset-storage/commit/05b689ce1a6010d4849da15bcbd52eb3a3a6cb17))
 
 ## [0.29.0] - 2026-11-07
 
