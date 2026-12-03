@@ -62,9 +62,11 @@ Main sections:
 [server]
 binding = "localhost"
 port = 5150
-host = "http://localhost:5150"
-storage_base_url = "https://torappu.prts.wiki/storage"
+host = "http://localhost:25173"
 ```
+
+`server.host` is the public URL serving `/assets`, `/gamedata` and `/storage`.
+In local development, `just dev` runs the Vite proxy on port 25173 and the backend on port 5150.
 
 ### Database
 
@@ -212,8 +214,7 @@ Set `[mcp] enable = true` to expose the read-only query tools at `/mcp` (Streama
   `list_launcher_files` takes the resulting `id` as `release_id` and lists the original
   installation files. Filter by a literal, case-sensitive path substring `q` and continue with
   `nextAfter` as `after`. Both tools accept `limit` (1–200, default 100).
-  Archived files include a download `url` under `<storage_base_url>/launcher/blobs/`.
-  `server.storage_base_url` defaults to `<server.host>/storage` when omitted.
+  Archived files include a download `url` under `<server.host>/storage/launcher/blobs/`.
   For a failed file, `lastError` contains a generic message. `attempts` and
   `retriesExhausted` report the retry state. The worker logs the detailed error.
 - Invalid arguments for a registered tool return a tool result with `isError: true`.

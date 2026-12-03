@@ -923,7 +923,7 @@ impl AkAssetMcpServer {
             )));
         };
 
-        let storage_base = self.state.settings.server.storage_base_url();
+        let host = self.state.settings.server.host.trim_end_matches('/');
         let files = page
             .files
             .into_iter()
@@ -931,7 +931,7 @@ impl AkAssetMcpServer {
                 url: file
                     .sha256
                     .as_deref()
-                    .map(|hash| format!("{storage_base}/{}", launcher_blob_path(hash))),
+                    .map(|hash| format!("{host}/storage/{}", launcher_blob_path(hash))),
                 file,
             })
             .collect();

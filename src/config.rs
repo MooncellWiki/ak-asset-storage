@@ -3,7 +3,6 @@ use serde::{Deserialize, Serialize};
 use serde_variant::to_variant_name;
 use std::{collections::HashSet, env, fs, path::Path};
 use tracing::info;
-use url::Url;
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct DatabaseConfig {
@@ -18,8 +17,6 @@ pub struct ServerConfig {
     pub binding: String,
     pub port: i32,
     pub host: String,
-    /// Public base URL for archive object keys. Defaults to `<host>/storage`.
-    pub storage_base_url: Option<Url>,
 }
 
 fn default_binding() -> String {
@@ -30,14 +27,6 @@ impl ServerConfig {
     #[must_use]
     pub fn full_url(&self) -> String {
         format!("{}:{}", self.binding, self.port)
-    }
-
-    #[must_use]
-    pub fn storage_base_url(&self) -> String {
-        self.storage_base_url.as_ref().map_or_else(
-            || format!("{}/storage", self.host.trim_end_matches('/')),
-            |base| base.as_str().trim_end_matches('/').to_owned(),
-        )
     }
 }
 
@@ -496,17 +485,6 @@ impl AppSettings {
 
     /// Rejects configurations that would silently weaken security at runtime.
     fn validate(&self) -> AppResult<()> {
-        if let Some(url) = &self.server.storage_base_url
-            && (!matches!(url.scheme(), "http" | "https")
-                || !url.username().is_empty()
-                || url.password().is_some()
-                || url.query().is_some()
-                || url.fragment().is_some())
-        {
-            return Err(AppError::Application(anyhow::anyhow!(
-                "server.storage_base_url must be an absolute HTTP(S) URL without credentials, query or fragment"
-            )));
-        }
         if let Some(launcher) = &self.launcher {
             launcher.validate()?;
             if launcher.concurrency + 1 >= self.database.max_connections.unwrap_or(10) as usize {
@@ -592,7 +570,6 @@ mod tests {
                 binding: default_binding(),
                 port: 5150,
                 host: "http://localhost".to_string(),
-                storage_base_url: None,
             },
             database: DatabaseConfig {
                 uri: "postgres://localhost/db".to_string(),
@@ -627,32 +604,6 @@ mod tests {
             },
             mcp: McpConfig::default(),
             metrics: MetricsConfig::default(),
-        }
-    }
-
-    #[test]
-    fn public_storage_base_supports_same_origin_and_external_archives() {
-        let mut settings = settings_with_token("test");
-        settings.server.host = "https://assets.example.test/".into();
-        assert_eq!(
-            settings.server.storage_base_url(),
-            "https://assets.example.test/storage"
-        );
-        settings.server.storage_base_url =
-            Some("https://example.test/public files/".parse().unwrap());
-        assert!(settings.validate().is_ok());
-        assert_eq!(
-            settings.server.storage_base_url(),
-            "https://example.test/public%20files"
-        );
-        for invalid in [
-            "file:///bucket",
-            "https://user:pass@example.test",
-            "https://example.test/?key=value",
-            "https://example.test/#fragment",
-        ] {
-            settings.server.storage_base_url = Some(invalid.parse().unwrap());
-            assert!(settings.validate().is_err(), "{invalid}");
         }
     }
 

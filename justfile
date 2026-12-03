@@ -69,8 +69,7 @@ gen-config:
     [server]
     binding = "localhost"
     port = 5150
-    host = "http://localhost:5150"
-    storage_base_url = "https://torappu.prts.wiki/storage"
+    host = "http://localhost:25173"
 
     [database]
     uri = "postgres://ak:ak@localhost:32432/ak_asset_storage_next"

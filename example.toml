@@ -19,11 +19,9 @@ format = "compact"
 # Web server configuration
 [server]
 port = 5150
-# Public base URL for extracted files under /assets and /gamedata.
-host = "http://localhost:5150"
-# Public archive used with production metadata in local development.
-# Omit this setting when the public server routes /storage to the archive bucket.
-storage_base_url = "https://torappu.prts.wiki/storage"
+# Public base URL for MCP download links. In development Vite proxies /assets,
+# /gamedata and /storage on port 25173.
+host = "http://localhost:25173"
 
 # Mailer Configuration
 [mailer]

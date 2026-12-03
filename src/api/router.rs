@@ -198,8 +198,7 @@ mod tests {
         }
         let temp = tempfile::tempdir().unwrap();
         let mut state = mcp_test_state(&pool, &temp).await;
-        Arc::make_mut(&mut state.settings).server.storage_base_url =
-            Some("https://archive.example.test/public/".parse().unwrap());
+        Arc::make_mut(&mut state.settings).server.host = "https://assets.example.test/".into();
         let db = &state.database;
         let entries = [
             ("a%/client.dll", "1"),
@@ -275,7 +274,7 @@ mod tests {
         assert_eq!(
             first["files"][0]["url"],
             format!(
-                "https://archive.example.test/public/launcher/blobs/12/34/{}",
+                "https://assets.example.test/storage/launcher/blobs/12/34/{}",
                 "0".repeat(60)
             )
         );
