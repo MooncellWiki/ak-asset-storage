@@ -38,6 +38,7 @@
     <KindToggles
       v-model="kinds"
       :counts="loadState === 'ready' ? counts : undefined"
+      show-moves
     />
     <template #end>
       <AkSearch
@@ -56,7 +57,7 @@
     show-icon
   >
     {{ unfinished.join("、") }}
-    还没下载完，这里只有已入库的部分，新增和删除的数量不准。
+    还没下载完，这里只有已入库的部分，新增、移动和删除可能与下载完成后不同。
   </AkMessage>
 
   <AkEmpty v-if="state === 'error'" code="503" title="暂时拿不到版本列表">
@@ -133,7 +134,7 @@
       <ChangeTable
         v-else
         :rows="pageRows"
-        :selected="bundle"
+        :selected="selectedBundle"
         @select="setQuery({ bundle: $event })"
       />
       <template v-if="rows.length > PAGE_SIZE" #foot>
@@ -147,9 +148,9 @@
       </template>
     </PaneBox>
 
-    <template v-if="detail && bundle && pair.right" #detail>
+    <template v-if="detail && pair.right" #detail>
       <BundleDetail
-        :path="bundle"
+        :path="detail.path"
         :left="pair.left"
         :right="pair.right"
         :before="detail.before"
@@ -314,6 +315,22 @@ const dir = computed(() =>
 const bundle = computed(() =>
   typeof route.query.bundle === "string" ? route.query.bundle : undefined,
 );
+
+const detail = computed(() => {
+  const path = bundle.value;
+  if (!path || loadState.value !== "ready") return undefined;
+  const change =
+    changes.value.find((c) => c.path === path) ??
+    changes.value.find((c) => c.kind === "mov" && c.old.path === path);
+  return {
+    path: change?.path ?? path,
+    kind: change?.kind,
+    before: change?.old,
+    after: change?.new,
+  };
+});
+const selectedBundle = computed(() => detail.value?.path ?? bundle.value);
+
 const expanded = ref(new Set<string>([""]));
 function toggle(path: string, open = !expanded.value.has(path)) {
   const next = new Set(expanded.value);
@@ -331,11 +348,13 @@ watch(
   { immediate: true },
 );
 /** The tree highlights whatever was picked last: a directory or a bundle. */
-const treeSelected = ref(bundle.value ? changeFileId(bundle.value) : dir.value);
+const treeSelected = ref(
+  selectedBundle.value ? changeFileId(selectedBundle.value) : dir.value,
+);
 watch(dir, (d) => {
   treeSelected.value = d;
 });
-watch(bundle, (b) => {
+watch(selectedBundle, (b) => {
   if (b) treeSelected.value = changeFileId(b);
 });
 function onTreeSelect(node: TreeNode) {
@@ -351,7 +370,7 @@ const rows = computed(() => {
     withSubdirs.value
       ? d === "" || c.path.startsWith(`${d}/`)
       : parentPath(c.path) === d;
-  const order = { add: 0, chg: 1, rem: 2, same: 3 };
+  const order = { add: 0, chg: 1, mov: 2, rem: 3, same: 4 };
   return visible.value
     .filter(inDir)
     .sort((a, b) => order[a.kind] - order[b.kind]);
@@ -382,14 +401,6 @@ const dirSegments = computed<PathSegment[]>(() => {
     });
   });
   return segments;
-});
-
-// ── detail: the selected bundle, changed or not ──
-const detail = computed(() => {
-  const path = bundle.value;
-  if (!path || loadState.value !== "ready") return undefined;
-  const change = changes.value.find((c) => c.path === path);
-  return { kind: change?.kind, before: change?.old, after: change?.new };
 });
 
 const sameVersion = computed(

@@ -12,7 +12,7 @@ export interface TreeNode {
   icon?: IconName;
   /** Change mark shown instead of the icon (diff leaves) */
   mark?: ChangeKind;
-  /** +~− counts at the right end (diff directories) */
+  /** Change counts at the right end (diff directories) */
   counts?: Record<ChangeKind, number>;
   /** Never merged with its only child (e.g. the diff's "全部" root) */
   keep?: boolean;

@@ -101,12 +101,14 @@ const { byId, previous } = useVersions();
 
 const beforeSide = computed(() => ({
   version: props.left?.resVersion ?? "—",
+  path: props.kind === "mov" ? props.before?.path : undefined,
   size: props.before?.fileSize,
   hash: props.before?.fileHash,
   missing: props.left ? "这一版没有" : "此前没有",
 }));
 const afterSide = computed(() => ({
   version: props.right.resVersion,
+  path: props.kind === "mov" ? props.after?.path : undefined,
   size: props.after?.fileSize,
   hash: props.after?.fileHash,
 }));

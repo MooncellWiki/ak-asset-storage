@@ -27,10 +27,11 @@
         :class="{ 'is-new': index === 1 }"
       >
         <div class="compare__ver">{{ side.version }}</div>
+        <div v-if="side.path" class="compare__path">{{ side.path }}</div>
         <template v-if="side.size != null">
           <div class="compare__size">{{ formatSize(side.size) }}</div>
           <span
-            v-if="index === 1 && delta != null"
+            v-if="index === 1 && delta != null && kind !== 'mov'"
             class="compare__delta"
             :class="{ 'is-up': delta > 0, 'is-down': delta < 0 }"
           >
@@ -63,6 +64,7 @@ import type { ChangeKind } from "~/common/bundles";
 
 interface Side {
   version: string;
+  path?: string;
   size?: number | null;
   hash?: string | null;
   missing?: string;
@@ -137,6 +139,12 @@ const delta = computed(() => {
   &__ver {
     font: 600 12px/1.3 var(--ak-font-mono);
     color: var(--ak-fg-muted);
+    overflow-wrap: anywhere;
+  }
+
+  &__path {
+    @include mono(12px);
+
     overflow-wrap: anywhere;
   }
 

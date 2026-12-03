@@ -2,6 +2,7 @@
   <span class="change-counts">
     <span v-if="counts.add" class="is-add">+{{ counts.add }}</span>
     <span v-if="counts.chg" class="is-chg">~{{ counts.chg }}</span>
+    <span v-if="counts.mov" class="is-mov" title="移动">→{{ counts.mov }}</span>
     <span v-if="counts.rem" class="is-rem">−{{ counts.rem }}</span>
   </span>
 </template>
@@ -9,7 +10,7 @@
 <script setup lang="ts">
 import type { ChangeKind } from "~/common/bundles";
 
-/** +added ~modified −removed, each in its change colour; zeros are left out. */
+/** Nonzero change counts, each in its change colour. */
 defineProps<{ counts: Record<ChangeKind, number> }>();
 </script>
 

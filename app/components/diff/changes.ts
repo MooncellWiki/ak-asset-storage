@@ -8,17 +8,19 @@ import type { TreeNode } from "~/components/tree/model";
 interface PathChange {
   path: string;
   kind: ChangeKind;
+  old?: { path: string };
 }
 
 const DEFAULT_KINDS: Record<ChangeKind, boolean> = {
   add: true,
   chg: true,
+  mov: true,
   rem: true,
   same: false,
 };
 
 function emptyCounts(): Record<ChangeKind, number> {
-  return { add: 0, chg: 0, rem: 0, same: 0 };
+  return { add: 0, chg: 0, mov: 0, rem: 0, same: 0 };
 }
 
 export function useChangeFilters<T extends PathChange>(changes: Ref<T[]>) {
@@ -28,7 +30,11 @@ export function useChangeFilters<T extends PathChange>(changes: Ref<T[]>) {
   const matched = computed(() => {
     const needle = q.value.trim().toLowerCase();
     return needle
-      ? changes.value.filter((c) => c.path.toLowerCase().includes(needle))
+      ? changes.value.filter(
+          (c) =>
+            c.path.toLowerCase().includes(needle) ||
+            (c.kind === "mov" && c.old?.path.toLowerCase().includes(needle)),
+        )
       : changes.value;
   });
   const counts = computed(() => {
