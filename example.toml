@@ -19,9 +19,9 @@ format = "compact"
 # Web server configuration
 [server]
 port = 5150
-# Public base URL for MCP download links. In development Vite proxies /assets,
-# /gamedata and /storage on port 25173.
-host = "http://localhost:25173"
+# Public base URL used by MCP download links. For archived files, use the
+# gateway serving /storage. The just dev configuration uses Vite on port 25173.
+host = "http://localhost:5150"
 
 # Mailer Configuration
 [mailer]

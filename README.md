@@ -62,11 +62,11 @@ Main sections:
 [server]
 binding = "localhost"
 port = 5150
-host = "http://localhost:25173"
+host = "http://localhost:5150"
 ```
 
-`server.host` is the public URL serving `/assets`, `/gamedata` and `/storage`.
-In local development, `just dev` runs the Vite proxy on port 25173 and the backend on port 5150.
+MCP uses `server.host` to build download links. Set it to the public gateway serving
+`/storage` to enable archive downloads. `just dev` sets it to the Vite proxy on port 25173.
 
 ### Database
 
