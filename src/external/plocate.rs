@@ -1,7 +1,10 @@
 use crate::{
     AppError, AppResult,
     config::PlocateConfig,
-    external::types::{AssetEntry, AssetSearchResults},
+    external::{
+        secure_fs::SecureDir,
+        types::{AssetEntry, AssetSearchResults},
+    },
 };
 use anyhow::Context;
 use std::{
@@ -246,6 +249,7 @@ fn read_matches(
     prefix: Option<&str>,
     limit: usize,
 ) -> AppResult<Vec<AssetEntry>> {
+    let assets = SecureDir::new(asset_root);
     let mut kept = Vec::new();
     let mut line = Vec::new();
     loop {
@@ -275,7 +279,11 @@ fn read_matches(
         {
             continue;
         }
-        match AssetEntry::new(path, asset_root) {
+        let entry = assets
+            .metadata(relative)
+            .map_err(AppError::from)
+            .and_then(|metadata| AssetEntry::from_metadata(path, asset_root, metadata));
+        match entry {
             Ok(entry) => kept.push(entry),
             Err(err) => debug!(path = candidate, error = %err, "skipping unavailable asset"),
         }
@@ -536,7 +544,7 @@ mod tests {
     }
 
     #[test]
-    fn search_excludes_latest_but_keeps_versioned_paths_and_file_symlinks() {
+    fn search_excludes_latest_and_arbitrary_file_symlinks() {
         if !binaries_available_for_tests() {
             return;
         }
@@ -566,7 +574,7 @@ mod tests {
                 "gamedata/v1/deep/table.json"
             ]
         );
-        assert_eq!(fixture.paths("alias.mp3"), vec!["raw/audio/alias.mp3"]);
+        assert!(fixture.paths("alias.mp3").is_empty());
     }
 
     #[test]

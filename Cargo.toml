@@ -100,6 +100,7 @@ zip = { version = "9.0.5" }
 itertools = { version = "0.15.0" }
 walkdir = "2.5.0"
 regex = "1.13.1"
+libc = "0.2.191"
 kube = { version = "4.2.0", default-features = false, features = [
   "client",
   "rustls-tls",
@@ -157,6 +158,7 @@ zip = { workspace = true }
 itertools = { workspace = true }
 walkdir = { workspace = true }
 regex = { workspace = true }
+libc = { workspace = true }
 kube = { workspace = true }
 k8s-openapi = { workspace = true }
 subtle = { workspace = true }

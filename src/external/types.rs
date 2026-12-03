@@ -2,7 +2,7 @@ use crate::AppResult;
 use anyhow::Context;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
-use std::{io::ErrorKind, path::Path};
+use std::{fs::Metadata, io::ErrorKind, path::Path};
 use utoipa::ToSchema;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, ToSchema)]
@@ -16,8 +16,11 @@ pub struct AssetEntry {
 }
 
 impl AssetEntry {
-    pub fn new(target_path: &Path, base_path: &Path) -> AppResult<Self> {
-        let meta = std::fs::metadata(target_path).context("Failed to retrieve metadata")?;
+    pub(crate) fn from_metadata(
+        target_path: &Path,
+        base_path: &Path,
+        meta: Metadata,
+    ) -> AppResult<Self> {
         let name = target_path
             .file_name()
             .and_then(|n| n.to_str())

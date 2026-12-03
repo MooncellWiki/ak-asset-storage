@@ -6,5 +6,6 @@ pub mod launcher;
 pub mod notification;
 pub mod plocate;
 pub mod s3;
+pub(crate) mod secure_fs;
 pub mod torappu;
 pub mod types;
