@@ -19,9 +19,11 @@ format = "compact"
 # Web server configuration
 [server]
 port = 5150
-# Public base URL; MCP file results link to <host>/assets/... and
-# <host>/gamedata/...
+# Public base URL for extracted files under /assets and /gamedata.
 host = "http://localhost:5150"
+# Public archive used with production metadata in local development.
+# Omit this setting when the public server routes /storage to the archive bucket.
+storage_base_url = "https://torappu.prts.wiki/storage"
 
 # Mailer Configuration
 [mailer]

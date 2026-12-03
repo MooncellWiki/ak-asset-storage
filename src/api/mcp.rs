@@ -483,10 +483,8 @@ fn bad_request(message: impl Into<String>) -> ErrorData {
     ErrorData::invalid_params(message.into(), None)
 }
 
-/// A miss the caller can recover from (unknown id, no match): returned as a
-/// tool result with `isError` rather than a protocol error so the model can
-/// adjust its arguments and retry.
-fn not_found(message: impl Into<String>) -> CallToolResult {
+/// A tool result the caller can use to correct its arguments and retry.
+fn tool_error(message: impl Into<String>) -> CallToolResult {
     CallToolResult::error(vec![ContentBlock::text(message.into())])
 }
 
@@ -561,7 +559,7 @@ fn version_miss_message(version: &VersionSelector) -> String {
 /// `isError` result for a version whose manifest import has not finished.
 fn manifest_unready_error(version: &ResolvedVersion) -> Option<CallToolResult> {
     (version.status != AssetMappingStatus::Ready).then(|| {
-        not_found(format!(
+        tool_error(format!(
             "version {} has no imported manifest yet (status: {}); pick a ready version from list_versions",
             version.id,
             version.status.as_str()
@@ -624,7 +622,7 @@ impl AkAssetMcpServer {
         Parameters(version): Parameters<VersionSelector>,
     ) -> Result<CallToolResult, ErrorData> {
         let Some(row) = self.fetch_version(&version).await? else {
-            return Ok(not_found(version_miss_message(&version)));
+            return Ok(tool_error(version_miss_message(&version)));
         };
         let Some(id) = row.id else {
             return Err(ErrorData::internal_error(
@@ -654,7 +652,7 @@ impl AkAssetMcpServer {
     ) -> Result<CallToolResult, ErrorData> {
         ensure_no_nul("q", &params.q)?;
         let Some(version) = self.resolve_version(&params.version).await? else {
-            return Ok(not_found(version_miss_message(&params.version)));
+            return Ok(tool_error(version_miss_message(&params.version)));
         };
         if let Some(error) = manifest_unready_error(&version) {
             return Ok(error);
@@ -686,7 +684,7 @@ impl AkAssetMcpServer {
         let dir = params.dir.unwrap_or_default();
         ensure_no_nul("dir", &dir)?;
         let Some(version) = self.resolve_version(&params.version).await? else {
-            return Ok(not_found(version_miss_message(&params.version)));
+            return Ok(tool_error(version_miss_message(&params.version)));
         };
         if let Some(error) = manifest_unready_error(&version) {
             return Ok(error);
@@ -719,7 +717,7 @@ impl AkAssetMcpServer {
         let asset_name = params.asset_name;
         ensure_no_nul("asset_name", &asset_name)?;
         let Some(version) = self.resolve_version(&params.version).await? else {
-            return Ok(not_found(version_miss_message(&params.version)));
+            return Ok(tool_error(version_miss_message(&params.version)));
         };
         if let Some(error) = manifest_unready_error(&version) {
             return Ok(error);
@@ -731,7 +729,7 @@ impl AkAssetMcpServer {
             .await
             .map_err(|error| mcp_error(&error))?
         else {
-            return Ok(not_found(format!(
+            return Ok(tool_error(format!(
                 "no manifest entry {asset_name:?} in this version; try search_manifest"
             )));
         };
@@ -762,7 +760,7 @@ impl AkAssetMcpServer {
         let explicit_version = selector.version_id.is_some() || selector.res_version.is_some();
         let version_filter = if explicit_version {
             let Some(version) = self.resolve_version(&selector).await? else {
-                return Ok(not_found(version_miss_message(&selector)));
+                return Ok(tool_error(version_miss_message(&selector)));
             };
             Some(version.id)
         } else {
@@ -920,12 +918,12 @@ impl AkAssetMcpServer {
             .await
             .map_err(|error| mcp_error(&error))?
         else {
-            return Ok(not_found(format!(
+            return Ok(tool_error(format!(
                 "PC launcher release {release_id} not found; call list_launcher_releases for ids"
             )));
         };
 
-        let host = self.state.settings.server.host.trim_end_matches('/');
+        let storage_base = self.state.settings.server.storage_base_url();
         let files = page
             .files
             .into_iter()
@@ -933,7 +931,7 @@ impl AkAssetMcpServer {
                 url: file
                     .sha256
                     .as_deref()
-                    .map(|hash| format!("{host}/storage/{}", launcher_blob_path(hash))),
+                    .map(|hash| format!("{storage_base}/{}", launcher_blob_path(hash))),
                 file,
             })
             .collect();
@@ -993,7 +991,7 @@ impl AkAssetMcpServer {
         let limit = story::page_limit(params.limit).map_err(|error| mcp_error(&error))?;
         ensure_no_nul("id", &params.id)?;
         if resource_type == StoryResourceType::Character && is_bare_character_id(&params.id) {
-            return Ok(not_found(format!(
+            return Ok(tool_error(format!(
                 "{:?} is not a valid character id; use list_story_resources to get the exact id \
                  — characters are either `base#expression` or the body form `base$body`",
                 params.id
@@ -1029,7 +1027,7 @@ impl AkAssetMcpServer {
             .await
             .map_err(|error| mcp_error(&error))?
         else {
-            return Ok(not_found(format!("no demand data for item {item_name:?}")));
+            return Ok(tool_error(format!("no demand data for item {item_name:?}")));
         };
         serde_json::from_str::<serde_json::Value>(&usage).map_or_else(
             |_| Ok(CallToolResult::success(vec![ContentBlock::text(usage)])),
@@ -1111,24 +1109,29 @@ impl ServerHandler for AkAssetMcpServer {
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
         let call = ToolCallContext::new(self, request, context);
-        let Some(metrics) = &self.metrics else {
-            return self.tool_router.call(call).await;
-        };
-
+        let tool = self.tool_router.get(call.name());
         let started = Instant::now();
-        let tool = self
-            .tool_router
-            .get(call.name())
-            .map_or(UNKNOWN_TOOL, |tool| tool.name.as_ref());
-        let response = self.tool_router.call(call).await;
-        let duration = started.elapsed();
+        let response = match self.tool_router.call(call).await {
+            // The router also uses INVALID_PARAMS for unknown tools, a protocol error.
+            Err(error) if tool.is_some() && error.code == ErrorCode::INVALID_PARAMS => {
+                Ok(tool_error(error.message).into())
+            }
+            response => response,
+        };
+        let Some(metrics) = &self.metrics else {
+            return response;
+        };
         let success = match &response {
             Ok(CallToolResponse::Complete(result)) => result.is_error != Some(true),
             Err(_) => false,
             // An intermediate result has not completed the call.
             _ => return response,
         };
-        metrics.observe(tool, success, duration);
+        metrics.observe(
+            tool.map_or(UNKNOWN_TOOL, |tool| tool.name.as_ref()),
+            success,
+            started.elapsed(),
+        );
         response
     }
 

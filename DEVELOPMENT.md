@@ -115,6 +115,9 @@ server 和前端，默认不启动 worker；需要时可使用下方命令单独
 
 默认 `/api`、`/assets` 和 `/gamedata` 走本地后端，`/storage` 走生产 CDN
 `https://torappu.prts.wiki`。导入生产元数据后，AB 和 Launcher 文件可从 CDN 下载。
+本地 MCP 从 `server.storage_base_url` 生成 Launcher 下载链接。已有的
+`tmp/config.toml` 可在 `[server]` 下加入 `storage_base_url = "https://torappu.prts.wiki/storage"`。
+使用自己的归档时，填入该存储桶对客户端下载开放的 HTTP(S) 地址。
 
 `Ctrl-b d` 脱离会话并保留服务，`just dev` 重新连接，`just dev-stop`
 停止整个会话及其中的服务。单个窗格里的 `Ctrl-c` 只停止该服务；代码修改后，

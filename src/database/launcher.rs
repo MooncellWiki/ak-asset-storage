@@ -3,6 +3,8 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 use utoipa::ToSchema;
 
+pub(crate) const ARCHIVE_FAILURE_MESSAGE: &str = "Archive attempt failed";
+
 #[derive(Debug, Clone, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct LauncherRelease {
@@ -193,12 +195,14 @@ impl Database {
         search: &str,
         limit: i64,
     ) -> AppResult<Vec<LauncherFile>> {
+        // Older workers stored full upstream diagnostics in last_error.
         sqlx::query_as!(LauncherFile,
-            r#"SELECT e.path, e.md5, e.size, b.sha256, b.attempts, b.last_error,
+            r#"SELECT e.path, e.md5, e.size, b.sha256, b.attempts,
+            CASE WHEN b.last_error IS NOT NULL THEN $5::text END AS last_error,
             b.sha256 IS NULL AND b.retry_at = 'infinity' AS "retries_exhausted!"
             FROM launcher_entries e JOIN launcher_blobs b USING (md5, size)
             WHERE e.release_id = $1 AND e.path > $2 AND strpos(e.path, $3) > 0 ORDER BY e.path LIMIT $4"#,
-            id, after, search, limit
+            id, after, search, limit, ARCHIVE_FAILURE_MESSAGE
         ).fetch_all(self.pool()).await.map_err(db_error)
     }
 

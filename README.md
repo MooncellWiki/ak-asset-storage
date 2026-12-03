@@ -62,7 +62,8 @@ Main sections:
 [server]
 binding = "localhost"
 port = 5150
-host = "http://localhost"
+host = "http://localhost:5150"
+storage_base_url = "https://torappu.prts.wiki/storage"
 ```
 
 ### Database
@@ -211,7 +212,11 @@ Set `[mcp] enable = true` to expose the read-only query tools at `/mcp` (Streama
   `list_launcher_files` takes the resulting `id` as `release_id` and lists the original
   installation files. Filter by a literal, case-sensitive path substring `q` and continue with
   `nextAfter` as `after`. Both tools accept `limit` (1–200, default 100).
-  Archived files include a public download `url` under `/storage/launcher/blobs/`.
+  Archived files include a download `url` under `<storage_base_url>/launcher/blobs/`.
+  `server.storage_base_url` defaults to `<server.host>/storage` when omitted.
+  For a failed file, `lastError` contains a generic message. `attempts` and
+  `retriesExhausted` report the retry state. The worker logs the detailed error.
+- Invalid arguments for a registered tool return a tool result with `isError: true`.
 - MCP never returns file contents: clients download a file's `url` and extract what they
   need themselves (gamedata tables are several MB each).
 

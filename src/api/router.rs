@@ -144,6 +144,10 @@ mod tests {
             .header("mcp-protocol-version", "2025-11-25")
             .body(Body::from(body.to_string()))
             .unwrap();
+        request_json(router, request).await
+    }
+
+    async fn request_json(router: &Router, request: Request<Body>) -> Value {
         let response = router.clone().oneshot(request).await.unwrap();
         let status = response.status();
         let body = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
@@ -194,7 +198,8 @@ mod tests {
         }
         let temp = tempfile::tempdir().unwrap();
         let mut state = mcp_test_state(&pool, &temp).await;
-        Arc::make_mut(&mut state.settings).server.host = "https://assets.example.test/".into();
+        Arc::make_mut(&mut state.settings).server.storage_base_url =
+            Some("https://archive.example.test/public/".parse().unwrap());
         let db = &state.database;
         let entries = [
             ("a%/client.dll", "1"),
@@ -221,6 +226,13 @@ mod tests {
         assert_eq!(archived.md5, entries[0].md5);
         let sha256 = format!("1234{}", "0".repeat(60));
         archived.complete(&sha256).await.unwrap();
+        // Existing archives can contain worker diagnostics recorded by older versions.
+        let failed = db.claim_launcher_blob(60).await.unwrap().unwrap();
+        assert_eq!(failed.md5, entries[1].md5);
+        failed
+            .fail("private storage diagnostic", 60, 0)
+            .await
+            .unwrap();
         let older = db
             .import_launcher_release(
                 "9.0.0",
@@ -263,7 +275,7 @@ mod tests {
         assert_eq!(
             first["files"][0]["url"],
             format!(
-                "https://assets.example.test/storage/launcher/blobs/12/34/{}",
+                "https://archive.example.test/public/launcher/blobs/12/34/{}",
                 "0".repeat(60)
             )
         );
@@ -275,13 +287,47 @@ mod tests {
             .await,
         );
         assert_eq!(next["files"][0]["path"], entries[1].path);
+        assert_eq!(next["files"][0]["lastError"], "Archive attempt failed");
+        assert_eq!(next["files"][0]["attempts"], 1);
+        assert_eq!(next["files"][0]["retriesExhausted"], true);
         assert!(next["files"][0].get("url").is_none());
         assert_eq!(next["nextAfter"], Value::Null);
 
+        let rest = Request::get(format!("/api/v1/launcher/releases/{newest}/files?q=b"))
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            request_json(&router, rest).await["files"][0],
+            next["files"][0]
+        );
+
         let missing = files(json!({"release_id": i64::MAX})).await;
         assert_eq!(missing["result"]["isError"], true, "{missing}");
-        let invalid = files(json!({"release_id": newest, "limit": 0})).await;
-        assert_eq!(invalid["error"]["code"], -32602, "{invalid}");
+    }
+
+    #[sqlx::test]
+    async fn mcp_returns_argument_errors_to_the_tool_caller(pool: sqlx::PgPool) {
+        if !binaries_available_for_tests() {
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let router = build_router(mcp_test_state(&pool, &temp).await);
+        for (tool, args, message) in [
+            ("list_launcher_releases", json!({"limit": 0}), "limit"),
+            (
+                "list_launcher_files",
+                json!({"release_id": 1, "limit": 201}),
+                "limit",
+            ),
+            ("search_bundles", json!({}), "provide at least one"),
+            ("list_manifest_children", json!({"limit": 0}), "limit"),
+            ("search_files", json!({"q": "raw", "limit": 0}), "limit"),
+        ] {
+            let response = mcp_call(&router, tool, args).await;
+            assert_eq!(response["result"]["isError"], true, "{tool}: {response}");
+            let text = response["result"]["content"][0]["text"].as_str().unwrap();
+            assert!(text.contains(message), "{tool}: {text}");
+        }
     }
 
     #[sqlx::test]
@@ -306,10 +352,10 @@ mod tests {
         let invalid = mcp_call(&router, "list_files", json!({"path": 1})).await;
         assert_eq!(invalid["result"]["isError"], true, "{invalid}");
         let missing = mcp_call(&router, "list_files", json!({"path": "missing"})).await;
-        assert!(missing["error"].is_object(), "{missing}");
+        assert_eq!(missing["result"]["isError"], true, "{missing}");
         for name in ["unregistered_tool_1", "unregistered_tool_2"] {
             let unknown = mcp_call(&router, name, json!({})).await;
-            assert!(unknown["error"].is_object(), "{unknown}");
+            assert_eq!(unknown["error"]["code"], -32602, "{unknown}");
         }
 
         let response = scrape(router).await;

@@ -3,7 +3,7 @@ use crate::{
     config::LauncherConfig,
     database::{
         Database,
-        launcher::{LauncherBlobJob, LauncherEntry},
+        launcher::{ARCHIVE_FAILURE_MESSAGE, LauncherBlobJob, LauncherEntry},
     },
     external::{
         launcher::{LauncherClient, LauncherPublication},
@@ -71,7 +71,7 @@ impl LauncherArchiveService {
                         Err(err) => {
                             error!(md5 = job.md5, size = job.size, ?err, "Launcher file failed");
                             job.fail(
-                                &err.to_string(),
+                                ARCHIVE_FAILURE_MESSAGE,
                                 self.retry_interval_seconds,
                                 self.max_retries,
                             )
