@@ -1,10 +1,14 @@
 use crate::{
+    AppError, AppResult,
     api::{
         AppState,
         error::{WebError, WebResult},
         middleware::Uncompressed,
     },
-    database::launcher::{LauncherDiff, LauncherFile, LauncherRelease},
+    database::{
+        Database,
+        launcher::{LauncherDiff, LauncherFile, LauncherRelease},
+    },
 };
 use axum::{
     Extension, Json,
@@ -12,10 +16,11 @@ use axum::{
     http::header,
     response::{IntoResponse, Response},
 };
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
-#[derive(Debug, Deserialize, IntoParams)]
+#[derive(Debug, Deserialize, IntoParams, JsonSchema)]
 pub struct ReleaseQuery {
     pub before: Option<i64>,
     pub limit: Option<u32>,
@@ -23,7 +28,7 @@ pub struct ReleaseQuery {
     pub pending: Option<bool>,
 }
 
-#[derive(Debug, Deserialize, IntoParams)]
+#[derive(Debug, Deserialize, IntoParams, JsonSchema)]
 pub struct FileQuery {
     /// Return paths strictly after this path (the previous nextAfter).
     pub after: Option<String>,
@@ -67,10 +72,10 @@ pub struct DiffPage {
     pub next_after: Option<String>,
 }
 
-fn page_limit(limit: Option<u32>) -> WebResult<usize> {
+fn page_limit(limit: Option<u32>) -> AppResult<usize> {
     let limit = limit.unwrap_or(100);
     if !(1..=200).contains(&limit) {
-        return Err(WebError::BadRequest(
+        return Err(AppError::InvalidInput(
             "limit must be between 1 and 200".into(),
         ));
     }
@@ -91,9 +96,15 @@ pub async fn list_releases(
     State(state): State<AppState>,
     Query(query): Query<ReleaseQuery>,
 ) -> WebResult<Json<ReleasePage>> {
+    Ok(Json(list_releases_page(&state.database, query).await?))
+}
+
+pub(super) async fn list_releases_page(
+    database: &Database,
+    query: ReleaseQuery,
+) -> AppResult<ReleasePage> {
     let limit = page_limit(query.limit)?;
-    let mut releases = state
-        .database
+    let mut releases = database
         .list_launcher_releases(
             query.before,
             query.pending.unwrap_or(false),
@@ -102,10 +113,10 @@ pub async fn list_releases(
         .await?;
     let next_before = (releases.len() > limit).then(|| releases[limit - 1].id);
     releases.truncate(limit);
-    Ok(Json(ReleasePage {
+    Ok(ReleasePage {
         releases,
         next_before,
-    }))
+    })
 }
 
 #[utoipa::path(get, path = "/launcher/releases/{id}", tag = "launcher", responses((status = 200, body = LauncherRelease), (status = 404)))]
@@ -127,10 +138,22 @@ pub async fn list_files(
     Path(id): Path<i64>,
     Query(query): Query<FileQuery>,
 ) -> WebResult<Json<FilePage>> {
+    list_files_page(&state.database, id, query)
+        .await?
+        .map(Json)
+        .ok_or(WebError::NotFound)
+}
+
+pub(super) async fn list_files_page(
+    database: &Database,
+    id: i64,
+    query: FileQuery,
+) -> AppResult<Option<FilePage>> {
     let limit = page_limit(query.limit)?;
-    require_release(&state, id).await?;
-    let mut files = state
-        .database
+    if !database.launcher_release_id_exists(id).await? {
+        return Ok(None);
+    }
+    let mut files = database
         .launcher_files(
             id,
             query.after.as_deref().unwrap_or(""),
@@ -140,7 +163,7 @@ pub async fn list_files(
         .await?;
     let next_after = (files.len() > limit).then(|| files[limit - 1].path.clone());
     files.truncate(limit);
-    Ok(Json(FilePage { files, next_after }))
+    Ok(Some(FilePage { files, next_after }))
 }
 
 #[utoipa::path(get, path = "/launcher/diff", tag = "launcher", params(DiffQuery), responses((status = 200, body = DiffPage), (status = 400), (status = 404)))]

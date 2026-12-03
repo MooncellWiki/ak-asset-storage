@@ -304,7 +304,7 @@ async fn retries_back_off_from_each_failure_up_to_the_limit(pool: PgPool) {
     );
     let file = listed_file(&db, release, &entry.path).await;
     assert_eq!(file.attempts, 1);
-    assert_eq!(file.last_error.as_deref(), Some("slow download failed"));
+    assert_eq!(file.last_error.as_deref(), Some("Archive attempt failed"));
     assert!(file.sha256.is_none());
     assert!(!file.retries_exhausted);
 
@@ -403,7 +403,7 @@ async fn a_superseded_attempt_cannot_overwrite_newer_state(pool: PgPool) {
     current.fail("source gone", 3600, 3).await.unwrap();
     let file = listed_file(&db, next, &moved.path).await;
     assert_eq!(file.attempts, 1);
-    assert_eq!(file.last_error.as_deref(), Some("source gone"));
+    assert_eq!(file.last_error.as_deref(), Some("Archive attempt failed"));
 }
 
 mod archival {
@@ -819,7 +819,10 @@ mod archival {
         assert_eq!(archived.sha256.as_deref(), Some(archived_hash.as_str()));
         assert_eq!(archived.attempts, 1);
         let backing_off = listed_file(&db, previous, backoff_path).await;
-        assert_eq!(backing_off.last_error.as_deref(), Some("waiting"));
+        assert_eq!(
+            backing_off.last_error.as_deref(),
+            Some("Archive attempt failed")
+        );
         assert_eq!(backing_off.attempts, 1);
         assert!(db.claim_launcher_blob(60).await.unwrap().is_none());
         worker.shutdown().await;

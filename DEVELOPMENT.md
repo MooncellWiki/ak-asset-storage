@@ -166,6 +166,8 @@ server 和前端，默认不启动 worker；需要时可使用下方命令单独
 
 默认 `/api`、`/assets` 和 `/gamedata` 走本地后端，`/storage` 走生产 CDN
 `https://torappu.prts.wiki`。导入生产元数据后，AB 和 Launcher 文件可从 CDN 下载。
+本地 MCP 下载链接通过 Vite 访问。已有的 `tmp/config.toml` 请将 `server.host` 设为
+`http://localhost:25173`。MCP 请求仍发到 `http://localhost:5150/mcp`。
 
 `Ctrl-b d` 脱离会话并保留服务，`just dev` 重新连接，`just dev-stop`
 停止整个会话及其中的服务。单个窗格里的 `Ctrl-c` 只停止该服务；代码修改后，
