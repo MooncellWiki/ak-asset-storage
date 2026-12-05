@@ -3,7 +3,7 @@
 use crate::api::{
     AppState, embed, handlers, launcher, mcp,
     metrics::McpMetrics,
-    middleware::{apply_axum_middleware, serve_dir_with_charset},
+    middleware::{apply_axum_middleware, serve_asset_dir},
     story_explorer,
 };
 use axum::{Json, Router, http::StatusCode, response::IntoResponse, routing::get};
@@ -72,11 +72,8 @@ pub fn build_router(state: AppState) -> Router {
         .nest("/api/v1", api_routes)
         .merge(Scalar::with_url("/api/v1/scalar", openapi.clone()))
         .route("/api/v1/openapi.json", get(|| async move { Json(openapi) }))
-        .nest_service("/assets", serve_dir_with_charset(asset_path.join("raw")))
-        .nest_service(
-            "/gamedata",
-            serve_dir_with_charset(asset_path.join("gamedata")),
-        );
+        .nest_service("/assets", serve_asset_dir(asset_path.clone(), "raw"))
+        .nest_service("/gamedata", serve_asset_dir(asset_path, "gamedata"));
 
     let metrics = state.settings.metrics.enable.then(McpMetrics::new);
     let router = if state.settings.mcp.enable {
