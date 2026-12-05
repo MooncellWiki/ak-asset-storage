@@ -1,121 +1,139 @@
-# 本地 dev 环境
+# 本地开发环境指南
 
-开发环境是机器本地、不进 git 的:`tmp/` 整个目录被 .gitignore 忽略,配置与
-RustFS 清单由 justfile 生成(`just init-env` / `just k3s-apply`)。PostgreSQL
-跑在本机单节点 k3s 的 `ak-dev` namespace;RustFS 的数据卷是 hostPath,直接
-用仓库里的 `tmp/rustfs-data`,数据随 checkout 走、重建集群也不丢。
+本地开发所需的配置文件、临时资源和对象存储数据全部放在仓库根目录下被 git 忽略的 `tmp/` 目录中，不会污染代码仓库。PostgreSQL 与 RustFS（S3 兼容存储）运行在本机单节点 k3s 的 `ak-dev` 命名空间下；RustFS 通过 `hostPath` 直接挂载本仓库的 `tmp/rustfs-data`，数据跟随工作目录保存，重建集群也不会丢失。
 
-## 一次性准备
+## 前置依赖
+
+- **基础工具**：`just`、`kubectl`、`sqlx-cli`、`plocate`、RustFS CLI（`rc`）与 `tmux`（`just dev` 需要）
+- **本地 k3s**：建议配置 `kube-proxy-arg: ["nodeport-addresses=127.0.0.1/32"]`，确保开发环境 NodePort 仅监听本机回环地址
+
+> 只修改前端代码时**不需要**安装以上依赖，直接跳到「[仅开发前端](#仅开发前端)」即可。
+
+## 首次初始化
 
 ```bash
-just init-env        # kubeconfig 导出、目录准备(rustfs-data 属主/SELinux)、
-                     # 生成 tmp/config.toml、建 S3 桶(幂等,可重复跑)
-just k3s-apply       # apply deploy/k3s/dev(PostgreSQL)+ 生成的 tmp/k3s/rustfs.yaml
-just up              # sqlx migrate run;.env 的 DATABASE_URL 应使用 localhost:32432
-pnpm build           # 前端产物(rust-embed 编译需要)
+just init          # 安装开发用 Cargo 工具，并执行 init-env（导出 kubeconfig、准备目录、生成 tmp/config.toml）
+pnpm install       # 安装前端依赖
+just k3s-apply     # 启动本地 PostgreSQL 与 RustFS
+just init-env      # 再次执行以自动创建 S3 存储桶（幂等）
+just up            # 执行 sqlx migrate run（确保 .env 中 DATABASE_URL 指向 localhost:32432）
+pnpm build         # 构建前端产物（Rust 编译时通过 rust-embed 内嵌）
 cargo build
 ```
 
-需要安装 `kubectl`、`sqlx`、`just`、`plocate` 和 RustFS CLI(`rc`);`just init`
-也会安装项目开发用的 Cargo 工具。RustFS API / 控制台分别在
-`127.0.0.1:31000` / `127.0.0.1:31001`。k3s 需配置
-`kube-proxy-arg: ["nodeport-addresses=127.0.0.1/32"]`,让这些 NodePort 只监听本机。
+本地服务默认端口一览：
 
-## 生成物
+| 服务                | 地址                         | 凭据 / 说明                                         |
+| ------------------- | ---------------------------- | --------------------------------------------------- |
+| Vite 前端开发服务   | `http://localhost:25173`     | 代理 `/api`、`/assets`、`/gamedata` 至本地后端      |
+| Rust 后端 API       | `http://localhost:5150`      | 同时开启 `/mcp` 与 `/api/v1/scalar`                 |
+| PostgreSQL          | `localhost:32432`            | `ak` / `ak`，开发库 `ak_asset_storage_next`         |
+| RustFS API / 控制台 | `127.0.0.1:31000` / `:31001` | `torappu` / `torappu123`，开发桶 `arknights-assets` |
 
-- `tmp/config.toml`:`just init-env` 在文件不存在时生成。torappu 的 `host_path`
-  会用 `realpath tmp/asset` 的结果填好,不需要手动维护绝对路径;生成后随便改
-  (整目录已 ignore,真实 token 不会被提交)。挪了 checkout 或改了 `tmp/asset`
-  符号链接后,删掉它重跑 `just init-env` 即可。
-- `tmp/k3s/rustfs.yaml`:`just k3s-apply` 每次 apply 前由 `just gen-rustfs`
-  重新生成,e2e 也会先调它,不要手改。hostPath 指向本 checkout 的
-  `tmp/rustfs-data`(`type: Directory`,目录不存在时 Pod 停在挂载失败,先跑
-  `just init-env`)。
+### 自动生成的本地文件
 
-## 提取 Job 与共享目录
+- `tmp/config.toml`：仅在文件不存在时由 `just init-env` 生成，可自由修改（不会被提交）。其中 Torappu 的 `host_path` 会自动解析为 `realpath tmp/asset`；如果移动了仓库目录或修改了 `tmp/asset` 符号链接，删掉该文件后重跑 `just init-env` 即可重新生成。
+- `tmp/k3s/rustfs.yaml`：每次执行 `just k3s-apply` 或 E2E 测试前都会由 `just gen-rustfs` 重新生成，请勿手动编辑。它依赖已存在的 `tmp/rustfs-data` 目录，未初始化时 Pod 会因挂载失败停在 Pending。
+- `~/.kube/config`：k3s 自带的 `kubectl` 会隐式读取 `/etc/rancher/k3s/k3s.yaml`，但 Rust 后端使用的 `kube-rs` 不会。如果未设置 `KUBECONFIG` 且 `~/.kube/config` 不存在，`just init-env` 会自动将当前 kubectl 上下文导出为 `0600` 权限的标准 kubeconfig。
 
-`tmp/config.toml` 已启用 `[torappu.kubernetes]`,在 `ak-dev` 创建
-`ak-asset-job-dev`,使用公开镜像 `ghcr.io/mooncellwiki/torappu:main`。
-本机运行的 server / worker 使用 `$KUBECONFIG` / `~/.kube/config`,当前凭据
-需要有该 namespace 的 Job get/create/delete 权限。镜像拉取由节点的 kubelet
-负责;需要认证的镜像仓库在节点配置凭据(k3s 使用
-`/etc/rancher/k3s/registries.yaml`)。若将 server / worker 放进集群,再按
-`deploy/k3s/rbac.yaml` 配置同 namespace 的 ServiceAccount。
+## 日常开发
 
-解包 Job 使用独立的 `ak-asset-extractor` ServiceAccount,不挂载 API token,
-并关闭提权、丢弃全部 capabilities、使用 RuntimeDefault seccomp。`just k3s-apply`
-会通过 `deploy/k3s/dev/extractor.yaml` 在 `ak-dev` 准备这个无权限账号。
-可通过 `service_account_name` 更换名称;对应账号须提前创建,且保持无 RoleBinding、
-不挂载 token。生产准入策略里的账号白名单也要同步修改。
+### 仅开发前端
 
-解包容器始终启用 `runAsNonRoot`。Torappu 镜像默认以 `10001:10001` 运行,
-`just gen-config` 则将当前开发者的 UID/GID 写入 `run_as_user` / `run_as_group`,
-让解包与宿主机 server/worker 使用相同的文件属主。已有 `tmp/config.toml` 不会自动更新,
-需手动补上这两个字段,或删掉配置后重新生成。UID/GID 不能为 0。
-镜像的 HOME 和缓存目录位于容器内 `/tmp`,自定义 UID 不需要写 `/root`。
+只需要安装 Node.js（版本见 `.node-version`）和 pnpm，无需启动数据库、RustFS 或本地后端：
 
-生产升级前先从 `[torappu.kubernetes]` 配置中删除已移除的 `image_pull_secret`,
-镜像仓库认证改由节点配置;保留旧字段会因 `unknown field` 导致启动失败。
-然后等待旧解包任务结束,准备 ServiceAccount,再将现有输出目录及其文件的
-属主迁移到镜像的 `10001:10001`(或配置的非零 UID/GID)。`hostPath` 不会因镜像
-`USER` 改变而自动调整权限;只处理挂载的 asset / assetbundle / hot_update_list
-数据目录,不要修改整个 `/root` 或代码目录。确认 backend/worker 对共享文件仍有
-所需的读取权限,并保留其他实际写入者的权限。然后更新 Torappu 镜像和 launcher,
-最后启用生产准入策略。旧的 root 镜像在未配置非零 `run_as_user` 时会被
-`runAsNonRoot` 拒绝启动;完成升级后按下文手动触发一次真实解包。
-
-`deploy/k3s/rbac.yaml` 是独立部署示例,不在 `just k3s-apply` 的依赖清单里。
-RBAC 的 `create` 不能限制 Job 模板;集群部署还须配置针对镜像、卷及安全上下文的准入策略。
-
-k3s 自带的 `kubectl` 能隐式读取 `/etc/rancher/k3s/k3s.yaml`,kube-rs 不会。
-`just init-env` 在未设置 `KUBECONFIG` 且 `~/.kube/config` 不存在时,会将当前
-kubectl 上下文导出到权限为 `0600` 的 `~/.kube/config`;已有配置保持不变。
-
-Torappu 的 storage 根目录同时保存下载缓存和提取结果:
-
-```text
-tmp/asset/                  # Torappu storage 根目录,可以是符号链接
-├── assetbundle/            # 下载缓存
-├── hot_update_list/
-└── asset/
-    ├── gamedata/           # worker 监听的目录
-    └── raw/                # server 提供的资源
+```bash
+pnpm install
+just dev-frontend
 ```
 
-Job 将同一个 storage 根目录挂到 `/app/storage`,并设置
-`STORAGE_DIR=/app/storage`;后端的 `asset_base_path` 为 `tmp/asset/asset`。
-本机 `tmp/asset` 若要指向别处的 Torappu checkout,建好符号链接后删掉
-`tmp/config.toml` 重跑 `just init-env`,`host_path` 会按新链接重新解析。
-不要把 storage 根目录直接当作 `asset_base_path`,否则 worker 会监听错目录。
+Vite 会在前台运行于 `http://localhost:25173`，将所有 API 与资源请求代理到线上 `https://torappu.prts.wiki`（可通过环境变量 `AK_DEV_BACKEND` 改为其他部署地址）。按 `Ctrl-c` 停止。
 
-server 启动后,可通过 `POST /api/v1/docker/launch` 手动触发 Job,请求头
-`torappu-auth` 使用配置中的 `torappu.token`。请求需提供 `client_version` 和
-`res_version`。差分解包需同时提供 `prev_client_version` 和 `prev_res_version`,
-全量解包可省略这两个字段。两种方式均可用 `include` 和 `exclude` 筛选提取任务。
-接口沿用原路径,实际创建的是 Kubernetes Job。worker 检测到新
-版本且数据库已有前一版本时也会自动触发;首次入库不会启动提取。
+### 全栈开发（后端 + 前端）
+
+使用 `just dev` 可在一个 tmux 会话的左右窗格中同时启动 `server` 和 Vite（首次启动前会自动执行数据库迁移、前端构建和后端编译，默认不启动 `worker`）：
+
+```bash
+just dev          # 启动或重新连接当前仓库的 dev 会话
+just dev-stop     # 停止当前仓库的 dev 会话及其中所有服务
+```
+
+使用提示：
+
+- 按 `Ctrl-b d` 可脱离 tmux 并在后台保留服务，再次执行 `just dev` 即可回到会话；不同工作目录拥有独立的 tmux 会话名。
+- 修改 Rust 代码后，运行 `just dev-stop && just dev` 重新编译启动；前端改动由 Vite 自动热更新。
+- 本地开发时 `/api`、`/assets`、`/gamedata` 走本地后端，`/storage` 默认代理到生产 CDN（`https://torappu.prts.wiki`），这样导入线上元数据后即可直接从 CDN 下载资源包与 PC 归档文件。
+- 如果想通过本地 Vite 端口打开 MCP 生成的下载链接，请将 `tmp/config.toml` 中的 `server.host` 设为 `http://localhost:25173`（新生成的配置已默认如此；MCP 请求本身仍发往 `http://localhost:5150/mcp`）。
+
+也可以不使用 tmux，分别手动启动各进程：
+
+```bash
+target/debug/ak-asset-storage server -c tmp/config.toml
+target/debug/ak-asset-storage --worker-threads 2 worker -c tmp/config.toml --concurrent 5
+pnpm dev
+just e2e          # 运行全套 E2E 测试（串行）
+```
+
+## Torappu 解包 Job 与共享目录
+
+### 目录结构
+
+Torappu 的存储根目录同时存放下载缓存和解包结果：
+
+```text
+tmp/asset/                  # Torappu 存储根目录（可软链到其他位置）
+├── assetbundle/            # 下载缓存
+├── hot_update_list/        # 热更新清单缓存
+└── asset/                  # 对应配置中的 torappu.asset_base_path
+    ├── gamedata/           # worker 监听的解包数据表目录
+    └── raw/                # server 对外提供的解包素材目录
+```
+
+Job 会把 `tmp/asset` 挂载到容器内的 `/app/storage`（`STORAGE_DIR=/app/storage`），而后端的 `asset_base_path` 必须指向其子目录 `tmp/asset/asset`——切勿把根目录直接填成 `asset_base_path`，否则 `worker` 会监听错目录。
+
+### 安全模型与权限
+
+- `tmp/config.toml` 默认启用 `[torappu.kubernetes]`，在 `ak-dev` 命名空间创建名为 `ak-asset-job-dev` 的 Job，使用公开镜像 `ghcr.io/mooncellwiki/torappu:main`。本机运行的 `server` / `worker` 需要当前 kubeconfig 对该命名空间拥有 Job 的 `get`/`create`/`delete` 权限。
+- 解包容器始终强制非 root 运行（`runAsNonRoot`），禁用提权、丢弃全部 Linux Capabilities 并启用 `RuntimeDefault` seccomp。它使用独立的 `ak-asset-extractor` ServiceAccount（无 RoleBinding、不挂载 API Token），本地由 `just k3s-apply` 自动创建。
+- Torappu 镜像默认以 `10001:10001` 运行；本地 `just gen-config` 会将当前开发者的 UID/GID 写入 `run_as_user` / `run_as_group`，使解包产物与宿主机进程文件属主一致（UID/GID 不可为 0）。
+- 集群生产部署时请参考 [deploy/k3s/rbac.yaml](deploy/k3s/rbac.yaml) 配置 ServiceAccount 与 RBAC，并**务必在集群侧配合准入策略**约束允许的镜像、卷路径与安全上下文（仅靠 RBAC 的 `jobs.create` 无法限制 Job 模板内容）；私有镜像仓库凭据由节点 kubelet 配置（k3s 为 `/etc/rancher/k3s/registries.yaml`）。
+
+### 手动触发解包与排查
+
+`server` 启动后，可通过 `POST /api/v1/docker/launch` 手动触发一次解包 Job（沿用历史接口路径，底层创建的是 Kubernetes Job）：
+
+- 请求头：`torappu-auth: <torappu.token>`
+- 必填字段：`client_version`、`res_version`
+- 可选字段：
+  - `prev_client_version`、`prev_res_version`：同时提供时执行差分解包，省略时执行全量解包
+  - `include`、`exclude`：逗号分隔的任务筛选名单
+
+`worker` 检测到新版本且数据库已有上一版本时会自动触发解包；首次入库版本不会自动触发。
+
+查看解包状态与日志：
 
 ```bash
 kubectl -n ak-dev get jobs,pods
 kubectl -n ak-dev logs -f job/ak-asset-job-dev
 ```
 
-正在运行的同名 Job 会阻止重复启动;终态 Job 在下一次启动时自动替换(连同它的 Pod)。
-超过 `active_deadline_seconds`(默认 6 小时)仍未结束的 Job,包括一直卡在拉镜像或
-Pending 的,会被集群判为失败,不会永久占住启动槽位。
-若配置的 ServiceAccount 不存在,Job 会留下 `FailedCreate` 事件而没有 Pod,
-同名启动也会返回 `already running`,直到超时。用 `kubectl -n ak-dev describe job
-ak-asset-job-dev` 查看事件,先补建账号;无需扩大 launcher 的 RBAC 权限。
+常见情况说明：
 
-## 常用命令
+- 同名 Job 正在运行时会拒绝重复触发；已结束（成功或失败）的旧 Job 会在下次触发时自动清理替换。
+- 超过 `active_deadline_seconds`（默认 6 小时）仍未完成的 Job（包括卡在拉取镜像或 Pending）会被集群自动标记失败，避免永久占用启动槽位。
+- 如果配置的 `service_account_name` 尚未在目标命名空间创建，Job 会留下 `FailedCreate` 事件而无 Pod，且后续触发会提示 `already running`。使用 `kubectl -n ak-dev describe job ak-asset-job-dev` 确认原因后补建对应账号即可。
 
-### 补录历史资源版本
+## 运维操作
 
-先部署按资源版本名排序的 backend 和 worker，并更新按接口顺序读取版本列表的 Ptilopsis Bot。Android 资源版本名以 `YY-MM-DD-HH-MM-SS` 开头，数据库按完整的 `res` 从小到大排列版本。API、外键和分页游标用 `id` 引用版本。
+### 补录历史 Android 资源版本
 
-在运行 `psql` 的机器上，将该版本的原始清单保存为 `hot_update_list.json`。清单可以从 `<asset_url>/<res>/hot_update_list.json` 或历史归档取得。确认 worker 配置的 `[ak].asset_url` 能提供该版本的 bundle。历史清单缺少 `versionId` 时，用归档路径或下载记录核对资源版本。清单错配可能让 worker 沿用上一版的 bundle 并将补录版本标为就绪。
+Android 资源版本按完整的 `res`（前缀格式 `YY-MM-DD-HH-MM-SS`）字节序从小到大排列，API、外键和游标则使用数字 `id` 引用版本，因此补录历史版本可以按任意顺序写入，`res` 唯一约束会自动防止重复。
 
-将下面的 `res` 和 `client` 改为实际值，在清单所在目录执行，`DATABASE_URL` 指向目标 PostgreSQL 库。Python 3 先核对清单声明的版本和 worker 读取的每条 bundle 记录，校验通过后才启动 `psql`。
+**操作步骤：**
+
+1. 准备好对应版本的原始清单文件，保存为当前目录下的 `hot_update_list.json`（可从 `<asset_url>/<res>/hot_update_list.json` 或历史归档获取），并确认 `worker` 配置的 `[ak].asset_url` 可访问该版本的资源包。
+   > 若历史清单缺少 `versionId` 字段，请先通过归档路径或下载记录核对版本号——清单错配会导致 worker 误用旧版资源包并将错误记录标记为就绪。
+2. 将下面脚本中的 `res`、`client` 替换为实际值，确保 `DATABASE_URL` 指向目标 PostgreSQL 数据库并执行。脚本会先用 Python 校验清单结构与字段类型，通过后再写入数据库：
 
 ```bash
 res='待补资源版本'
@@ -150,51 +168,34 @@ RETURNING id, res;
 SQL
 ```
 
-可以按任意顺序补录多个版本，`res` 的唯一约束会拒绝重复版本。worker 启动时按资源版本名从旧到新处理所有 `is_ready = false` 的版本。空闲的 worker 会在发现线上新版时重新扫描，要立即处理可以在插入后重启 worker。生产集群使用 `kubectl -n ak-asset-storage rollout restart deployment/worker`。用下面的查询查看版本顺序和下载状态。
+3. `worker` 启动时会按资源版本名从旧到新处理所有 `is_ready = false` 的版本；若希望立即开始下载而不用等待下次线上新版触发，重启 `worker` 即可（生产集群执行 `kubectl -n ak-asset-storage rollout restart deployment/worker`）。
+4. 可通过以下查询检查版本排序与归档状态：
 
 ```sql
 SELECT id, res, client, is_ready FROM versions ORDER BY res COLLATE "C";
 ```
 
-历史版本与线上版本共用下载队列。历史归档缺包时，worker 每分钟重试，后面的版本会等待。补齐源文件后 worker 会继续归档。worker 会归档原始 bundle。需要历史 gamedata 时，请在单独的 Torappu 存储目录解包，以免改动线上 `gamedata/latest`。
+注意事项：
 
-### 本地开发
+- 历史版本与线上版本共用下载队列；如果某个历史版本在源站缺包，`worker` 会每分钟重试并阻塞后续队列，补齐源文件后会自动恢复。
+- `worker` 只负责归档原始资源包；如需解包历史版本的 gamedata，请在单独的 Torappu 存储目录中手动执行，避免覆盖线上的 `gamedata/latest`。
 
-完成上面的一次性准备后，运行 `just dev` 即可在 tmux 两个窗格里启动
-server 和前端，默认不启动 worker；需要时可使用下方命令单独启动 worker。
-首次创建会话前会执行数据库迁移、前端构建和后端编译；
-重复运行会连接已有会话。每个 checkout 使用独立的会话。
+### 补录历史 PC 客户端清单
 
-默认 `/api`、`/assets` 和 `/gamedata` 走本地后端，`/storage` 走生产 CDN
-`https://torappu.prts.wiki`。导入生产元数据后，AB 和 Launcher 文件可从 CDN 下载。
-本地 MCP 下载链接通过 Vite 访问。已有的 `tmp/config.toml` 请将 `server.host` 设为
-`http://localhost:25173`。MCP 请求仍发到 `http://localhost:5150/mcp`。
-
-`Ctrl-b d` 脱离会话并保留服务，`just dev` 重新连接，`just dev-stop`
-停止整个会话及其中的服务。单个窗格里的 `Ctrl-c` 只停止该服务；代码修改后，
-用 `just dev-stop` 再 `just dev` 重新构建并启动。前端仍由 Vite 自动热更新。
-
-只改前端时，安装前端依赖后运行 `just dev-frontend` 即可。Vite 在前台运行，
-将 API 和资源请求代理到 `https://torappu.prts.wiki`，无需启动本地后端、
-数据库或 RustFS。用 `Ctrl-c` 停止，也可以通过 `AK_DEV_BACKEND` 指定其他部署地址。
+传入一个或多个包含版本元信息的 `.meta.json` 文件（含 `version`、`client_version`、`file_path`、`game_files_md5`，可选本地密文路径 `game_files_path`，相对路径以该 `.meta.json` 所在目录为基准）：
 
 ```bash
-just dev          # 启动 server 和前端（需要 tmux，不启动 worker）
-just dev-frontend # 只启动 Vite，代理到生产后端
-just dev-stop     # 停止当前 checkout 的 dev 会话
-target/debug/ak-asset-storage server -c tmp/config.toml   # :5150,MCP 开启
-target/debug/ak-asset-storage --worker-threads 2 worker -c tmp/config.toml --concurrent 5
-pnpm dev          # 前端 :25173,代理 /api → 5150
-just e2e          # e2e 全套(串行)
+ak-asset-storage import-launcher-manifest -c config.toml \
+  76.0.0.meta.json 77.0.0.meta.json 78.0.0.meta.json
 ```
 
-## 隔离关系
+每个版本独立校验并提交，已导入的版本会自动跳过；导入完成后，启用了 `[launcher]` 的 `worker` 会在后台自动归档缺失的文件内容。
 
-dev 与 e2e 共用同一套 k3s 依赖(PostgreSQL + RustFS,同一个
-`tmp/rustfs-data`),但分别使用 `ak_asset_storage_next` / `ak_asset_storage_e2e`
-两个库和 `arknights-assets` / `ak-asset-storage-e2e` 两个桶,互不影响。
-本地默认模式下,e2e 启动时会先调用 `just gen-rustfs` 再 apply,确保 RustFS 清单与当前 checkout
-一致;e2e 的 Job 启动测试使用进程内假 Kubernetes API,不会实际运行提取镜像。
+## dev 与 e2e 的环境隔离
 
-CI 设置 `AK_E2E_DEPENDENCIES=external`,使用独立的 PostgreSQL/RustFS 容器,
-跳过本地 k3s 初始化。依赖和运行方式见 [e2e/README.md](e2e/README.md)。
+本地 dev 与 E2E 测试共享同一套 k3s 基础设施（同一个 PostgreSQL 实例与 `tmp/rustfs-data` 目录），但在逻辑上完全隔离：
+
+- **开发库 / 桶**：`ak_asset_storage_next` / `arknights-assets`
+- **E2E 库 / 桶**：`ak_asset_storage_e2e` / `ak-asset-storage-e2e`
+
+运行 E2E 时只会重置测试库与测试桶，不会影响开发数据；其中的解包 Job 测试使用进程内假 Kubernetes API，不会实际拉起容器。更多细节见 [e2e/README.md](e2e/README.md)。

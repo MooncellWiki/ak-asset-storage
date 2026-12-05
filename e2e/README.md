@@ -1,60 +1,43 @@
-This directory contains fixtures and runtime files for the end-to-end tests in
-`tests/e2e/`. The suite runs real server/worker/CLI processes against PostgreSQL
-and RustFS. AK responses and Kubernetes Job creation use in-process fake APIs;
-no game server credentials or real extraction Jobs are needed.
+# 端到端测试（E2E）
 
-- `fixtures/` stores checked-in upstream samples served by the fake AK API.
-- `runtime/` is generated locally while running the E2E test and is gitignored.
+本目录存放 `tests/e2e/` 端到端测试所需的样例数据与运行时目录。测试会拉起真实的 `server`、`worker` 和 CLI 进程，连接 PostgreSQL 与 RustFS 验证完整链路；上游游戏接口与 Kubernetes Job 创建使用进程内模拟服务，不需要真实的线上凭据或解包镜像。
 
-## Running locally
+- `fixtures/` — 纳入版本控制的上游接口响应、清单与数据样例
+- `runtime/` — 运行测试时在本地生成的临时工作目录（已 gitignore）
 
-Build the frontend before compiling Rust (`pnpm build`). Install `rustfs-cli`
-(provides `rc`) and `plocate` (provides `plocate` and `updatedb`).
+## 本地运行
 
-The default dependency mode is `k3s`: the harness uses `kubectl` and `just` to
-apply the dev PostgreSQL deployment and generated RustFS manifest. Run
-`just init-env` once to prepare the RustFS hostPath directory and kubeconfig.
-Only a local Kubernetes API endpoint is accepted.
+运行前请先准备好：
+
+1. 构建前端产物：`pnpm build`（Rust 编译时需要通过 `rust-embed` 内嵌 `dist/`）
+2. 安装依赖工具：`rustfs-cli`（提供 `rc` 命令）与 `plocate`（提供 `plocate` 与 `updatedb`）
+3. 至少执行过一次 `just init-env`（准备 RustFS 挂载目录与 kubeconfig）
+
+默认模式下测试会调用 `kubectl` 与 `just` 确保本地 k3s 中的 PostgreSQL 和 RustFS 就绪（仅允许连接本机 Kubernetes API）：
 
 ```bash
 sqlx migrate run
 cargo test --locked --all-features --test e2e -- --ignored --nocapture --test-threads=1
 ```
 
-Keep `--test-threads=1`: every test reuses the same ports and runtime directory,
-and resets the `ak_asset_storage_e2e` database and `ak-asset-storage-e2e` bucket.
-The development database and bucket are separate and are not reset.
+> **必须保留 `--test-threads=1`**：各测试用例共享相同的本地端口与 `runtime/` 目录，每次执行都会重置专用的 `ak_asset_storage_e2e` 数据库和 `ak-asset-storage-e2e` 存储桶（与开发库/桶完全隔离，不会影响日常开发数据）。
 
-## Using existing services / CI
+## 使用外部服务（CI 模式）
 
-Set `AK_E2E_DEPENDENCIES=external` to skip all `kubectl`/`just` operations. This
-mode still waits for services, recreates the test database, applies migrations,
-and recreates the test bucket. It expects these fixed local endpoints:
+设置 `AK_E2E_DEPENDENCIES=external` 可跳过所有 `kubectl` / `just` 操作，直接使用已在本机固定端口就绪的 PostgreSQL 与 RustFS（测试仍会自动等待服务连通、重建测试库/桶并执行迁移）：
 
-| Dependency | Endpoint                 | Credentials                                                            |
-| ---------- | ------------------------ | ---------------------------------------------------------------------- |
-| PostgreSQL | `localhost:32432`        | `ak` / `ak` (can create/drop databases and terminate test connections) |
-| RustFS     | `http://127.0.0.1:31000` | `torappu` / `torappu123` (path-style S3)                               |
+| 依赖       | 监听地址                 | 凭据与权限要求                                      |
+| ---------- | ------------------------ | --------------------------------------------------- |
+| PostgreSQL | `localhost:32432`        | `ak` / `ak`（需具备建库、删库及断开测试连接的权限） |
+| RustFS     | `http://127.0.0.1:31000` | `torappu` / `torappu123`（path-style S3）           |
 
 ```bash
 AK_E2E_DEPENDENCIES=external cargo test --locked --all-features --test e2e -- \
   --ignored --nocapture --test-threads=1
 ```
 
-The `e2e` job in `.github/workflows/ci.yaml` starts isolated service containers,
-downloads the frontend build, and installs the test tools. It pins the RustFS
-image by version/digest and verifies the pinned CLI download's SHA-256.
-The job migrates `ak_asset_storage_next` before compilation, sets `DATABASE_URL`
-to that database and `SQLX_OFFLINE=false`, then runs the suite serially. The
-harness resets only `ak_asset_storage_e2e`, leaving compile-time checks isolated
-from test resets. Renovate updates the RustFS image in both the workflow and
-`just gen-rustfs`, so local runs use the same version; bump the CLI pin by hand.
+## CI 与实现说明
 
-Test output and the service container logs (printed by the runner's
-"Stop containers" step) are all in the job log. Tests kill and reap the
-server/worker processes before the next test reuses their ports, and
-`kill_on_drop` stops them when a test panics.
-
-Spawned workers rescan watched files every second with a two-second debounce
-(`--watch-interval-seconds` / `--watch-debounce-seconds`); the production
-defaults (10 s / 30 s) would dominate the watcher tests' runtime.
+- `.github/workflows/ci.yaml` 中的 `e2e` 任务会启动独立的 PostgreSQL 和 RustFS 容器，先对 `ak_asset_storage_next` 执行迁移以完成在线 SQLx 编译校验，再以 `external` 模式串行执行全套 E2E 测试（测试只重置 `ak_asset_storage_e2e`，不影响编译期校验库）。
+- Renovate 会同时维护 CI 与 `just gen-rustfs` 中的 RustFS 镜像版本；`rustfs-cli` 的版本号与 SHA-256 校验值固定在 CI 配置中，按需手动升级。
+- 测试进程在切换用例前会完整回收 `server` / `worker` 进程，并在 panic 时通过 `kill_on_drop` 自动清理；测试中的 `worker` 会将目录扫描间隔与防抖时间缩短为 1 秒 / 2 秒（生产默认 10 秒 / 30 秒），以控制整体耗时。

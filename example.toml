@@ -1,29 +1,27 @@
-# Secret fields can also be provided via environment variables; a non-empty
-# variable overrides the value in this file:
+# 以下敏感字段支持通过环境变量覆盖（环境变量非空时优先生效，也可从本文件中省略）：
 #   DATABASE_URI          -> database.uri
 #   S3_ACCESS_KEY_ID      -> s3.access_key_id
 #   S3_SECRET_ACCESS_KEY  -> s3.secret_access_key
 #   MAILER_AUTH_PASSWORD  -> mailer.auth.password
 #   TORAPPU_TOKEN         -> torappu.token
 #   TORAPPU_GITHUB_TOKEN  -> torappu.github.token
-# Omit a secret field when its variable is set. Optional mailer and GitHub
-# integrations still require their non-secret configuration in this file.
+# 注意：可选的 [mailer] 与 [torappu.github] 仍需保留其非密钥字段以启用对应功能。
 
-# Application logging configuration
+# 日志配置
 [logger]
 enable = true
 level = "debug"
 format = "compact"
-# override_filter = "trace"  # Uncomment to override filters
+# override_filter = "trace"  # 取消注释以覆盖默认日志过滤规则
 
-# Web server configuration
+# Web 服务配置
 [server]
 port = 5150
-# Public base URL used by MCP download links. For archived files, use the
-# gateway serving /storage. The just dev configuration uses Vite on port 25173.
+# 对外访问基地址，用于生成 MCP 文件下载链接（如需下载归档文件，请指向提供 /storage 的网关）。
+# 本地 just dev 会自动设为 Vite 代理地址 http://localhost:25173。
 host = "http://localhost:5150"
 
-# Mailer Configuration
+# 邮件通知配置（可选，删去整个段落即关闭）
 [mailer]
 host = "smtp.example.com"
 port = 465
@@ -31,121 +29,98 @@ from_email = "sender@example.com"
 to_email = "receiver@example.com"
 frontend_url = "http://localhost:5150/"
 
-auth.user = "user@example.com"  # Uncomment and add SMTP user
-auth.password = "password"  # Uncomment and add SMTP password; or set MAILER_AUTH_PASSWORD
+auth.user = "user@example.com"  # SMTP 用户名
+auth.password = "password"  # SMTP 密码，或通过 MAILER_AUTH_PASSWORD 注入
 
-# Database Configuration
+# PostgreSQL 数据库配置
 [database]
-uri = "postgres://ak:ak@localhost:32432/ak_asset_storage_next"  # or set DATABASE_URI
+uri = "postgres://ak:ak@localhost:32432/ak_asset_storage_next"  # 或通过 DATABASE_URI 注入
 
+# 明日方舟（官服 Android）上游地址
 [ak]
 asset_url = "https://ak.hycdn.cn/assetbundle/official/Android/assets"
 conf_url = "https://ak-conf.hypergryph.com/config/prod/official/Android"
 
-# Optional PC official-launcher archive. Omit this section to disable tracking.
-# Defaults include the official batch_proxy request and game_files AES key/IV.
-# Discovery and archival run independently; this never launches Torappu Jobs.
+# PC 官服启动器归档配置（可选，注释或省略本段即关闭，不会触发 Torappu 解包 Job）
+# 默认内置官服 batch_proxy 请求参数及 game_files 的 AES 密钥/IV。
 # [launcher]
 # poll_interval_seconds = 300
-# concurrency = 4             # leave at least two database connections free
-# retry_interval_seconds = 60 # first retry; doubles per failure, up to one day
-# max_retries = 3             # then wait for a new publication listing the file
+# concurrency = 4             # 至少需为版本发现与 API 查询预留 2 个数据库连接
+# retry_interval_seconds = 60 # 首次失败后的退避间隔，后续逐次翻倍，上限 1 天
+# max_retries = 3             # 达到上限后暂停，待新版本再次包含或重启 worker 时重试
 # download_timeout_seconds = 900
-# Files are streamed into anonymous temp files before upload. Ensure TMPDIR
-# has room for concurrency * the largest installation file, and configure S3
-# to expire incomplete multipart uploads after interrupted processes.
+# 提示：下载时使用临时文件流式校验，请保证 TMPDIR 有足够空间容纳 concurrency * 最大单文件；
+# 建议为对象存储桶配置生命周期规则，定期清理未完成的分片上传。
 
+# S3 兼容对象存储配置
 [s3]
 endpoint = "http://127.0.0.1:31000"
 bucket_name = "arknights-assets"
-access_key_id = "access_key_id"  # or set S3_ACCESS_KEY_ID
-secret_access_key = "secret_access_key"  # or set S3_SECRET_ACCESS_KEY
+access_key_id = "access_key_id"  # 或通过 S3_ACCESS_KEY_ID 注入
+secret_access_key = "secret_access_key"  # 或通过 S3_SECRET_ACCESS_KEY 注入
 with_virtual_hosted_style_request = false
 
-# Optional Sentry configuration for error tracking
+# Sentry 错误追踪配置（可选）
 [sentry]
 dsn = "https://your-sentry-dsn@sentry.io/project-id"
 traces_sample_rate = 1.0
 
-# Optional MCP (Model Context Protocol) endpoint; disabled unless enabled.
-# When enabled, MCP clients connect to <host>:<port>/mcp (Streamable HTTP) and
-# can query versions, the manifest tree, bundles, story resources and the
-# extracted asset tree (file entries carry download URLs) — all read-only tools.
-# Requests are stateless and use JSON responses; replicas need no sticky
-# routing or shared MCP session store.
+# MCP 只读接口配置（默认关闭）
+# 开启后在 /mcp 提供无状态 Streamable HTTP 接口，可查询版本、清单、资源包、剧情资源、
+# 解包文件（返回下载 URL）以及 PC 归档文件；多副本部署无需会话粘滞。
 [mcp]
 enable = false
 
-# Prometheus collection and GET /metrics on the server port.
-# This switch is independent of the MCP endpoint.
+# Prometheus 指标抓取配置（默认关闭，未开启时 /metrics 返回 404）
+# 该开关独立于 [mcp]，生产环境请在网关层限制 /metrics 的访问来源。
 [metrics]
 enable = false
 
-# Optional Torappu configuration
+# Torappu 解包与文件浏览配置
 [torappu]
-token = "your-torappu-token-here"  # or set TORAPPU_TOKEN
+token = "your-torappu-token-here"  # 手动触发解包接口令牌，或通过 TORAPPU_TOKEN 注入
 asset_base_path = "/assets"
-# Maximum asset searches (REST + MCP combined) running at once;
-# excess requests fail fast with 503 instead of queueing.
+# 允许同时执行的文件搜索上限（REST + MCP 共用），超出时直接返回 503 避免堆积
 search_concurrency = 4
 
-# File search requires plocate (preinstalled in the published Docker image).
-# The first index build starts with the server; until it finishes, search
-# returns 503. Failed refreshes keep the previous index. There is no tree walk.
-# REST and MCP return { results, truncated }: default 100, maximum 200 entries,
-# with no pagination or total count. Narrow the query when truncated is true.
+# 基于 plocate 的文件搜索索引配置（官方 Docker 镜像已预装 plocate）
+# 服务启动时会首次构建索引，完成前搜索返回 503；单次查询默认返回 100 条（最多 200 条）。
 [torappu.plocate]
 update_interval_seconds = 600
+# 索引文件路径，须为位于 asset_base_path 之外的绝对路径（默认 /var/lib/ak-asset-storage/plocate.db）。
+# 进程需对其父目录有写权限；单独挂载该目录可在重建容器时保留索引。
+# 注意：索引会跳过 gamedata/latest，搜索数据表请指定具体版本目录（或在搜索前缀中由服务端解析）。
 # database_path = "/var/lib/ak-asset-storage/plocate.db"
-# Default: /var/lib/ak-asset-storage/plocate.db. Custom paths must also be
-# outside the asset tree.
-# The parent directory must be writable by this process. Mount it separately
-# to preserve the index across container replacements; otherwise it is rebuilt.
-# Search excludes gamedata/latest and its descendants;
-# use versioned gamedata paths when searching.
 
-# Optional Kubernetes configuration for launching the asset-extraction Job
-# on new version detection (k3s deployment mode). Credentials resolve like
-# kube-rs Config::infer: $KUBECONFIG/~/.kube/config first, then the in-cluster
-# service account, so keep kubeconfigs out of the server/worker pod.
-# The server/worker pod needs the ServiceAccount from deploy/k3s/rbac.yaml.
-# Apply its separate ak-asset-extractor ServiceAccount too; extraction Jobs
-# have no API token. Install cluster-side admission constraints as well:
-# jobs.create RBAC does not restrict images, volumes or security settings.
-# Upgrade the Torappu image to its non-root version and make existing output
-# directories writable by its UID/GID before enabling the new launcher.
+# Kubernetes 解包 Job 调度配置（可选）
+# 集群凭据按 $KUBECONFIG -> ~/.kube/config -> Pod ServiceAccount 顺序加载。
+# 集群部署时请参考 deploy/k3s/rbac.yaml 配置 ServiceAccount 与 RBAC，并配合准入策略限制镜像与挂载。
 [torappu.kubernetes]
-# Image pulls and retries are handled by kubelet. Configure any registry
-# credentials on the Kubernetes nodes.
+# 镜像拉取与仓库认证由节点 kubelet 负责（k3s 在 /etc/rancher/k3s/registries.yaml 配置）
 image_url = "your-registry/your-image:latest"
 namespace = "ak-asset-storage"
-# Fixed Job name; doubles as the single-flight lock, a launch is rejected
-# while a Job with this name is still running.
+# 固定 Job 名称（同时作为防重锁：同名 Job 运行期间会拒绝再次触发）
 job_name = "ak-asset-job"
-# Unprivileged, tokenless account; create it in the configured namespace.
-# If renamed, update the ServiceAccount manifest and cluster admission rules.
+# 无权限、不挂载 Token 的独立 ServiceAccount，需提前在目标 namespace 创建
 service_account_name = "ak-asset-extractor"
-# Jobs always require a non-root user. Omit these to use the image's USER
-# (Torappu: 10001:10001), or match the owner of your output volumes.
+# 解包容器强制非 root 运行；省略以下两项将使用镜像默认用户（Torappu 为 10001:10001），
+# 如需匹配宿主机/卷文件属主可显式指定非零 UID/GID
 # run_as_user = 10001
 # run_as_group = 10001
 env_vars = [ "TZ=Asia/Shanghai" ]
-# Fails a Job that has not finished in time (default 6h), including one stuck
-# in ImagePullBackOff or Pending, so it cannot block later launches forever.
+# Job 最大存活时间（默认 6 小时，含 Pending/拉取镜像时间），超时自动失败以释放启动槽位
 # active_deadline_seconds = 21600
 
-# One block per mounted volume; set exactly one of pvc / host_path.
-# The mounted path must be the same volume the worker watches, so the Job's
-# output lands inside torappu.asset_base_path.
+# 挂载到解包容器的存储卷（pvc 与 host_path 二选一），应与 worker 监听的目录指向同一存储
 [[torappu.kubernetes.volume_mounts]]
 pvc = "ak-asset-data"
 mount_path = "/app/data"
-# host_path = "/srv/ak-asset-storage/data"  # single-node alternative
+# host_path = "/srv/ak-asset-storage/data"  # 单节点替代方案
 
-# Optional GitHub Actions configuration for triggering workflows
+# GitHub Actions 触发配置（可选，用于新版本解包完成后触发下游工作流）
 [torappu.github]
 owner = "your-username"
 repo = "your-repo"
 workflow_id = "workflow-file.yml"
 ref = "main"
-token = "github-token"  # or set TORAPPU_GITHUB_TOKEN
+token = "github-token"  # 或通过 TORAPPU_GITHUB_TOKEN 注入
