@@ -37,14 +37,6 @@ fn is_version_name(name: &str) -> bool {
         && name != LATEST_ALIAS
 }
 
-pub(crate) fn latest_target_name(target: &Path) -> Option<&str> {
-    let sibling = target
-        .parent()
-        .is_none_or(|parent| parent.as_os_str().is_empty() || parent == Path::new("."));
-    let name = target.file_name()?.to_str()?;
-    (sibling && is_version_name(name)).then_some(name)
-}
-
 impl TorappuClient {
     fn gamedata_root(&self) -> PathBuf {
         self.asset_base_path.join("gamedata")
@@ -71,7 +63,11 @@ impl TorappuClient {
     #[must_use]
     pub fn gamedata_latest_target(&self) -> Option<String> {
         let target = std::fs::read_link(self.gamedata_root().join(LATEST_ALIAS)).ok()?;
-        latest_target_name(&target).map(str::to_string)
+        let sibling = target
+            .parent()
+            .is_none_or(|parent| parent.as_os_str().is_empty() || parent == Path::new("."));
+        let name = target.file_name()?.to_str()?;
+        (sibling && is_version_name(name)).then(|| name.to_string())
     }
 
     /// A search prefix: relative, without `.`/`..` segments. A leading

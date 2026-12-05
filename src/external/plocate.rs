@@ -249,9 +249,8 @@ fn read_matches(
     prefix: Option<&str>,
     limit: usize,
 ) -> AppResult<Vec<AssetEntry>> {
-    // One root descriptor for every match of this search.
-    let assets = SecureDir::new(asset_root);
-    let assets = assets
+    // One root handle for every match of this search.
+    let assets = SecureDir::new(asset_root)
         .open()
         .with_context(|| format!("failed to open asset root {}", asset_root.display()))
         .map_err(AppError::Application)?;
@@ -549,7 +548,7 @@ mod tests {
     }
 
     #[test]
-    fn search_excludes_latest_and_arbitrary_file_symlinks() {
+    fn search_excludes_latest_and_escaping_links_but_keeps_file_symlinks() {
         if !binaries_available_for_tests() {
             return;
         }
@@ -561,6 +560,12 @@ mod tests {
         std::os::unix::fs::symlink(
             "source.mp3",
             fixture.index.asset_root.join("raw/audio/alias.mp3"),
+        )
+        .unwrap();
+        std::fs::write(fixture.dir.join("secret.mp3"), b"secret").unwrap();
+        std::os::unix::fs::symlink(
+            "../../../secret.mp3",
+            fixture.index.asset_root.join("raw/audio/escape.mp3"),
         )
         .unwrap();
         fixture.index.update().unwrap();
@@ -579,7 +584,8 @@ mod tests {
                 "gamedata/v1/deep/table.json"
             ]
         );
-        assert!(fixture.paths("alias.mp3").is_empty());
+        assert_eq!(fixture.paths("alias.mp3"), vec!["raw/audio/alias.mp3"]);
+        assert_eq!(fixture.paths("escape.mp3"), Vec::<String>::new());
     }
 
     #[test]

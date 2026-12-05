@@ -101,7 +101,8 @@ zip = { version = "9.0.5" }
 itertools = { version = "0.15.0" }
 walkdir = "2.5.0"
 regex = "1.13.1"
-rustix = { version = "1.1.5", features = [ "fs" ] }
+cap-std = "4.0.3"
+libc = "0.2.191"
 kube = { version = "4.2.0", default-features = false, features = [
   "client",
   "rustls-tls",
@@ -159,7 +160,7 @@ zip = { workspace = true }
 itertools = { workspace = true }
 walkdir = { workspace = true }
 regex = { workspace = true }
-rustix = { workspace = true }
+cap-std = { workspace = true }
 kube = { workspace = true }
 k8s-openapi = { workspace = true }
 subtle = { workspace = true }
@@ -175,6 +176,9 @@ rmcp = { workspace = true }
 # don't resolve through rmcp's re-export.
 schemars = { workspace = true }
 prometheus = { version = "0.14.0", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
 
 [dev-dependencies]
 serde = { workspace = true }

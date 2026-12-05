@@ -40,7 +40,7 @@ impl TorappuClient {
     pub fn list_asset(&self, path: &str) -> AppResult<AssetDirInfo> {
         let relative_path = relative_asset_path(path)?;
         let target_path = self.asset_base_path.join(relative_path);
-        let assets = SecureDir::with_latest_alias(&self.asset_base_path, "gamedata/latest");
+        let assets = SecureDir::new(&self.asset_base_path);
         // A missing/non-directory path is caller input to reject, not an
         // internal failure — the message must guide the caller (model or
         // frontend) to a directory that exists.
@@ -117,25 +117,42 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
-    fn list_asset_rejects_links_but_keeps_the_validated_latest_alias() {
-        let root = tempdir();
+    fn list_asset_follows_links_only_inside_the_tree() {
+        use std::os::unix::fs::symlink;
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
         let assets = root.join("assets");
         let outside = root.join("outside");
-        std::fs::create_dir_all(assets.join("raw/ordinary")).unwrap();
-        std::fs::write(assets.join("raw/ordinary/file.txt"), b"public").unwrap();
-        std::fs::create_dir_all(assets.join("gamedata/v1/excel")).unwrap();
-        std::fs::write(assets.join("gamedata/v1/excel/table.json"), b"{}").unwrap();
+        for dir in ["raw/audio", "raw/audio_bank", "gamedata/v1/excel"] {
+            std::fs::create_dir_all(assets.join(dir)).unwrap();
+        }
         std::fs::create_dir_all(&outside).unwrap();
-        std::os::unix::fs::symlink(&outside, assets.join("raw/outside")).unwrap();
-        std::os::unix::fs::symlink("./v1", assets.join("gamedata/latest")).unwrap();
+        std::fs::write(assets.join("raw/audio/clip.mp3"), b"clip").unwrap();
+        std::fs::write(assets.join("gamedata/v1/excel/table.json"), b"{}").unwrap();
+        symlink(
+            "../audio/clip.mp3",
+            assets.join("raw/audio_bank/shared.mp3"),
+        )
+        .unwrap();
+        symlink(&outside, assets.join("raw/outside")).unwrap();
+        symlink("./v1", assets.join("gamedata/latest")).unwrap();
         let client = TorappuClient {
             asset_base_path: assets.clone(),
         };
 
         let raw = client.list_asset("raw").expect("ordinary directory works");
-        assert_eq!(raw.children.len(), 1);
-        assert_eq!(raw.children[0].name, "ordinary");
+        let names = raw
+            .children
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["audio", "audio_bank"]);
+        let bank = client.list_asset("raw/audio_bank").unwrap();
+        assert_eq!(bank.children[0].path, "raw/audio_bank/shared.mp3");
+        assert_eq!(bank.children[0].size, 4);
         for path in ["raw/outside", "raw/outside/nested"] {
             let err = client.list_asset(path).unwrap_err();
             assert!(matches!(err, AppError::InvalidInput(_)), "{path}: {err:?}");
@@ -143,7 +160,7 @@ mod tests {
 
         let latest = client
             .list_asset("gamedata/latest/excel")
-            .expect("validated latest alias works");
+            .expect("latest alias works");
         assert_eq!(latest.dir.path, "gamedata/latest/excel");
         assert_eq!(latest.children[0].name, "table.json");
         let gamedata = client.list_asset("gamedata").unwrap();
@@ -151,13 +168,13 @@ mod tests {
             .children
             .iter()
             .find(|entry| entry.name == "latest")
-            .expect("validated alias remains visible");
+            .expect("alias remains visible");
         assert!(alias.is_dir);
 
-        // A rejected or dangling alias hides only itself.
+        // An escaping or dangling alias hides only itself.
         for target in [outside.as_path(), Path::new("./missing")] {
             std::fs::remove_file(assets.join("gamedata/latest")).unwrap();
-            std::os::unix::fs::symlink(target, assets.join("gamedata/latest")).unwrap();
+            symlink(target, assets.join("gamedata/latest")).unwrap();
             let err = client.list_asset("gamedata/latest").unwrap_err();
             assert!(matches!(err, AppError::InvalidInput(_)), "{err:?}");
             let gamedata = client
@@ -170,7 +187,6 @@ mod tests {
                 .collect::<Vec<_>>();
             assert_eq!(names, ["v1"]);
         }
-        std::fs::remove_dir_all(&root).unwrap();
     }
 
     fn tempdir() -> PathBuf {

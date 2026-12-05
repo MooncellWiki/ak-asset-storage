@@ -1,4 +1,4 @@
-use crate::external::secure_fs::SecureDir;
+use crate::external::secure_fs::{AssetMetadata, SecureDir};
 use axum::{
     Router,
     http::{
@@ -12,7 +12,7 @@ use std::{
     path::{Path, PathBuf},
     pin::Pin,
     task::{Context, Poll},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 use tokio::io::{AsyncRead, AsyncSeek, ReadBuf};
 use tower::ServiceBuilder;
@@ -20,7 +20,7 @@ use tower_http::{
     compression::{CompressionLayer, DefaultPredicate, Predicate},
     services::{
         ServeDir,
-        fs::{Backend, File as FsFile},
+        fs::{Backend, File as FsFile, Metadata as FsMetadata},
     },
     set_header::SetResponseHeaderLayer,
     timeout::RequestBodyTimeoutLayer,
@@ -53,12 +53,12 @@ fn set_text_plain_charset<B>(response: &Response<B>) -> Option<HeaderValue> {
 }
 
 /// Serves `<asset_base_path>/<dir>` (`raw` or `gamedata`) as static files.
-/// Links written by the extractor are not followed, except a valid
-/// `gamedata/latest` alias (see [`SecureDir`]).
+/// Links are followed only while they stay inside `asset_base_path` (see
+/// [`SecureDir`]).
 pub fn serve_asset_dir(asset_base_path: PathBuf, dir: &'static str) -> MethodRouter {
     let header_layer = SetResponseHeaderLayer::overriding(CONTENT_TYPE, set_text_plain_charset);
     let backend = SecureBackend {
-        assets: SecureDir::with_latest_alias(asset_base_path, "gamedata/latest"),
+        assets: SecureDir::new(asset_base_path),
         dir,
     };
     get_service(
@@ -98,9 +98,9 @@ impl SecureBackend {
 
 impl Backend for SecureBackend {
     type File = SecureFile;
-    type Metadata = std::fs::Metadata;
+    type Metadata = AssetMetadata;
     type OpenFuture = BoxFuture<'static, io::Result<SecureFile>>;
-    type MetadataFuture = BoxFuture<'static, io::Result<std::fs::Metadata>>;
+    type MetadataFuture = BoxFuture<'static, io::Result<AssetMetadata>>;
 
     // Errors pass through: `ServeDir` answers refusals (`PermissionDenied`,
     // `NotADirectory`, `InvalidInput`) and missing files with 404, and real
@@ -142,11 +142,25 @@ impl AsyncSeek for SecureFile {
 }
 
 impl FsFile for SecureFile {
-    type Metadata = std::fs::Metadata;
-    type MetadataFuture<'a> = BoxFuture<'a, io::Result<std::fs::Metadata>>;
+    type Metadata = AssetMetadata;
+    type MetadataFuture<'a> = BoxFuture<'a, io::Result<AssetMetadata>>;
 
     fn metadata(&self) -> Self::MetadataFuture<'_> {
-        Box::pin(self.0.metadata())
+        Box::pin(async move { AssetMetadata::from_std(&self.0.metadata().await?) })
+    }
+}
+
+impl FsMetadata for AssetMetadata {
+    fn is_dir(&self) -> bool {
+        self.is_dir
+    }
+
+    fn modified(&self) -> io::Result<SystemTime> {
+        Ok(self.modified)
+    }
+
+    fn len(&self) -> u64 {
+        self.len
     }
 }
 
@@ -165,7 +179,7 @@ mod tests {
         },
         routing::get,
     };
-    use std::{os::unix::fs::symlink, path::PathBuf};
+    use std::path::PathBuf;
     use tower::ServiceExt;
 
     #[tokio::test]
@@ -222,8 +236,11 @@ mod tests {
         to_bytes(response.into_body(), 1024).await.unwrap().to_vec()
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn static_assets_serve_regular_files_from_a_relative_root() {
+        use std::os::unix::fs::symlink;
+
         // The documented dev configuration uses a relative asset_base_path.
         let temp = tempfile::Builder::new()
             .prefix(".test-assets-")
@@ -232,8 +249,14 @@ mod tests {
         let base = PathBuf::from(temp.path().file_name().unwrap());
         let outside = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(base.join("raw/ordinary")).unwrap();
+        std::fs::create_dir_all(base.join("raw/audio_bank")).unwrap();
         std::fs::write(base.join("raw/ordinary/file.txt"), b"public bytes").unwrap();
         std::fs::write(outside.path().join("secret"), b"secret").unwrap();
+        symlink(
+            "../ordinary/file.txt",
+            base.join("raw/audio_bank/shared.txt"),
+        )
+        .unwrap();
         symlink(outside.path().join("secret"), base.join("raw/direct.txt")).unwrap();
         symlink(outside.path(), base.join("raw/intermediate")).unwrap();
         let router = Router::new().nest_service("/assets", serve_asset_dir(base, "raw"));
@@ -258,6 +281,11 @@ mod tests {
         let response = send(&router, Request::get("/assets/ordinary")).await;
         assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
 
+        // Links that stay inside the asset tree are served.
+        let response = send(&router, Request::get("/assets/audio_bank/shared.txt")).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(body(response).await, b"public bytes");
+
         for path in [
             "/assets/direct.txt",
             "/assets/intermediate/secret",
@@ -268,8 +296,11 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[tokio::test]
-    async fn static_gamedata_follows_only_a_valid_latest_alias() {
+    async fn static_gamedata_follows_the_latest_alias_only_inside_the_tree() {
+        use std::os::unix::fs::symlink;
+
         let temp = tempfile::tempdir().unwrap();
         let base = temp.path().join("assets");
         let outside = temp.path().join("outside");
