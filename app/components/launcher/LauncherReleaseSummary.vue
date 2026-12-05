@@ -1,18 +1,12 @@
 <template>
-  <details class="release-summary">
-    <summary class="release-summary__progress">
-      <span class="release-summary__status">
-        <span class="ak-sr-only">归档详情</span>
+  <div class="release-summary">
+    <div class="release-summary__progress">
+      <div class="release-summary__status">
         <AkTag :variant="release.readyAt ? 'success' : 'info'" size="sm" dot>
           {{ release.readyAt ? "归档完成" : "归档中" }}
         </AkTag>
         <span class="release-summary__percent">{{ progress }}%</span>
-        <AsIcon
-          class="release-summary__caret"
-          name="chevron-right"
-          :size="12"
-        />
-      </span>
+      </div>
       <span
         class="ak-progress ak-progress--sm release-summary__bar"
         :class="{ 'ak-progress--success': release.readyAt }"
@@ -21,42 +15,50 @@
         aria-label="已归档文件比例"
         :aria-valuenow="progress"
       />
-    </summary>
-    <dl class="release-summary__stats">
-      <dt>文件</dt>
-      <dd>
+    </div>
+
+    <KvList>
+      <dt>安装包版本</dt>
+      <dd class="release-summary__mono">{{ release.packageVersion }}</dd>
+      <dt>游戏版本</dt>
+      <dd class="release-summary__mono">{{ release.gameVersion }}</dd>
+      <dt>已归档文件</dt>
+      <dd class="release-summary__num">
         {{ formatCount(release.archivedFiles) }} /
         {{ formatCount(release.totalFiles) }}
       </dd>
-      <dt>数据量</dt>
-      <dd>
+      <dt>已归档大小</dt>
+      <dd class="release-summary__num">
         {{ formatSize(release.archivedBytes) }} /
         {{ formatSize(release.totalBytes) }}
       </dd>
-    </dl>
-    <dl class="release-summary__meta">
-      <dt>包版本</dt>
-      <dd>{{ release.packageVersion }}</dd>
-      <dt>游戏版本</dt>
-      <dd>{{ release.gameVersion }}</dd>
-      <dt>发现时间</dt>
-      <dd>
+      <dt>记录时间</dt>
+      <dd class="release-summary__num">
         <time :datetime="release.discoveredAt">{{
           formatDateTime(release.discoveredAt)
         }}</time>
       </dd>
       <dt>清单 MD5</dt>
       <dd>
-        <code>{{ release.manifestMd5 }}</code>
-        <CopyButton :text="release.manifestMd5" label="复制清单 MD5" />
+        <code class="release-summary__hash">{{ release.manifestMd5 }}</code>
+        <CopyButton
+          :text="release.manifestMd5"
+          label="复制清单 MD5"
+          message="已复制清单 MD5"
+        />
       </dd>
-    </dl>
+    </KvList>
+
     <div class="release-summary__foot">
-      <a class="ak-btn ak-btn--ghost ak-btn--sm" :href="manifestUrl">
-        <AsIcon name="download" :size="16" />下载原始加密清单
+      <a
+        class="ak-btn ak-btn--sm"
+        :href="manifestUrl"
+        title="下载服务器保存的原始加密 game_files 文件"
+      >
+        <AsIcon name="download" :size="16" />下载原始清单
       </a>
     </div>
-  </details>
+  </div>
 </template>
 
 <script setup lang="ts">
@@ -66,6 +68,7 @@ import { archivedFilePercent } from "~/common/launcher";
 import { formatCount, formatDateTime, formatSize } from "~/common/utils";
 import AsIcon from "../AsIcon.vue";
 import CopyButton from "../CopyButton.vue";
+import KvList from "../KvList.vue";
 import type { LauncherRelease } from "~/common/launcher";
 
 const props = defineProps<{
@@ -79,22 +82,9 @@ const progress = computed(() => archivedFilePercent(props.release));
 @use "~/styles/shared" as *;
 
 .release-summary {
-  font-size: var(--ak-fs-sm);
-
-  &__progress,
-  &__stats,
-  &__meta {
-    padding: var(--ak-space-3);
-  }
-
   &__progress {
-    display: block;
-    list-style: none;
-    cursor: pointer;
-
-    &::-webkit-details-marker {
-      display: none;
-    }
+    padding-bottom: var(--ak-space-4);
+    border-bottom: 1px solid var(--ak-border);
   }
 
   &__status {
@@ -115,61 +105,25 @@ const progress = computed(() => archivedFilePercent(props.release));
     display: block;
   }
 
-  &__caret {
+  &__mono {
+    @include mono;
+  }
+
+  &__num {
+    font-variant-numeric: tabular-nums;
+  }
+
+  &__hash {
+    @include mono(12px);
+
+    overflow-wrap: anywhere;
     color: var(--ak-fg-muted);
   }
 
-  &[open] &__caret {
-    transform: rotate(90deg);
-  }
-
-  &__stats,
-  &__meta {
-    display: grid;
-    grid-template-columns: max-content minmax(0, 1fr);
-    gap: var(--ak-space-2);
-    align-items: baseline;
-    margin: 0;
-
-    dt {
-      color: var(--ak-fg-muted);
-    }
-
-    dd {
-      margin: 0;
-      font-variant-numeric: tabular-nums;
-    }
-  }
-
-  &__stats {
-    padding-top: 0;
-
-    dd {
-      text-align: right;
-    }
-  }
-
-  &__meta {
-    border-top: 1px solid var(--ak-border);
-
-    dd:last-child {
-      grid-column: 1 / -1;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: var(--ak-space-2);
-    }
-
-    code {
-      @include mono(11px);
-
-      min-width: 0;
-      overflow-wrap: anywhere;
-    }
-  }
-
   &__foot {
-    padding: var(--ak-space-2) var(--ak-space-3);
+    display: flex;
+    justify-content: flex-end;
+    padding-top: var(--ak-space-4);
     border-top: 1px solid var(--ak-border);
   }
 }

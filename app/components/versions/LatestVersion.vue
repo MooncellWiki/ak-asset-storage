@@ -1,29 +1,35 @@
 <template>
   <section class="ak-card ak-card--accent-left latest" aria-label="最新版本">
-    <div>
-      <div class="latest__client">{{ version.clientVersion }}</div>
+    <div class="latest__info">
+      <div class="latest__eyebrow">
+        <span>最新版本</span>
+        <span v-if="releaseTime" class="latest__time">{{ releaseTime }}</span>
+      </div>
+      <div class="latest__headline">
+        <span class="latest__client">{{ version.clientVersion }}</span>
+        <AkTag v-if="status.pending" size="sm" :variant="status.variant" dot>
+          {{ status.label }}
+        </AkTag>
+      </div>
       <div class="latest__res">
         <span>{{ version.resVersion }}</span>
-        <CopyButton :text="version.resVersion" label="复制版本号" />
+        <CopyButton :text="version.resVersion" label="复制资源版本号" />
       </div>
     </div>
-    <AkTag :variant="versionStatus(version).variant">{{
-      versionStatus(version).label
-    }}</AkTag>
     <div class="latest__actions">
       <RouterLink
         v-if="previous(version)"
         class="ak-btn ak-btn--primary"
         :to="diffLink(previous(version), version)"
       >
-        对比上一版
+        查看变更
       </RouterLink>
       <RouterLink
         v-if="hasManifest(version)"
         class="ak-btn"
         :to="{ path: '/manifest', query: { version: version.resVersion } }"
       >
-        清单
+        资源清单
       </RouterLink>
       <RouterLink
         v-if="hasGamedata"
@@ -36,7 +42,7 @@
         数据表
       </RouterLink>
       <AkDropdown :options="MORE" placement="bottom-end" @select="onMore">
-        <AkButton variant="ghost" icon="more" label="更多" />
+        <AkButton variant="ghost" icon="more" label="更多操作" />
       </AkDropdown>
     </div>
   </section>
@@ -50,10 +56,10 @@ import {
   AkTag,
   useToast,
 } from "@mooncellwiki/prts-design-vue";
-import { ref } from "vue";
+import { computed, ref } from "vue";
 import { client } from "~/common/client";
 import { useCopy } from "~/common/clipboard";
-import { downloadText } from "~/common/utils";
+import { downloadText, formatResTime } from "~/common/utils";
 import {
   diffLink,
   hasManifest,
@@ -66,12 +72,15 @@ import RelaunchDialog from "../RelaunchDialog.vue";
 import type { DropdownKey } from "@mooncellwiki/prts-design-vue";
 import type { Version } from "~/common/versions";
 
-/** The newest version: client version, res version, status and its actions. */
+/** The newest version: client version, res version, status and primary actions. */
 const props = defineProps<{ version: Version; hasGamedata: boolean }>();
 
 const { previous } = useVersions();
 const copy = useCopy();
 const toast = useToast();
+
+const status = computed(() => versionStatus(props.version));
+const releaseTime = computed(() => formatResTime(props.version.resVersion));
 
 const relaunchOpen = ref(false);
 const MORE = [
@@ -91,7 +100,7 @@ async function onMore(key: DropdownKey) {
     });
     if (data)
       downloadText(data.hotUpdateList, `hot_update_list_${v.resVersion}.json`);
-    else toast.error("没拿到热更新列表");
+    else toast.error("无法获取热更新列表");
   } else if (key === "relaunch") {
     relaunchOpen.value = true;
   }
@@ -109,6 +118,38 @@ async function onMore(key: DropdownKey) {
   margin-bottom: var(--ak-space-4);
   padding: var(--ak-space-5) var(--ak-space-6);
 
+  &__info {
+    min-width: 0;
+  }
+
+  &__eyebrow {
+    display: flex;
+    align-items: center;
+    gap: var(--ak-space-2);
+    margin-bottom: 6px;
+    font-size: var(--ak-fs-xs);
+    font-weight: 600;
+    color: var(--ak-fg-muted);
+  }
+
+  &__time {
+    font-variant-numeric: tabular-nums;
+    font-weight: 400;
+    color: var(--ak-fg-subtle);
+
+    &::before {
+      content: "·";
+      margin-right: var(--ak-space-2);
+    }
+  }
+
+  &__headline {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--ak-space-3);
+  }
+
   &__client {
     font: 800 var(--ak-fs-display) / 1 var(--ak-font-display);
     font-variant-numeric: lining-nums;
@@ -116,13 +157,13 @@ async function onMore(key: DropdownKey) {
   }
 
   &__res {
-    @include mono(15px);
+    @include mono(14px);
 
     display: flex;
     align-items: center;
     gap: 6px;
-    margin-top: 6px;
-    font-weight: 600;
+    margin-top: 8px;
+    color: var(--ak-fg-secondary);
   }
 
   &__actions {

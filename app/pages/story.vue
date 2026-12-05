@@ -31,13 +31,13 @@
     </template>
     <template #side>
       <PaneNote v-if="listState === 'error' && resources.length === 0">
-        没加载出来，<a href="#" @click.prevent="loadResources()">重试</a>
+        加载失败，<a href="#" @click.prevent="loadResources()">重试</a>
       </PaneNote>
       <PaneNote v-else-if="listState === 'loading' && resources.length === 0">
         <AkSkeleton text :repeat="10" />
       </PaneNote>
       <PaneNote v-else-if="resources.length === 0"
-        >没有匹配「{{ keyword.trim() }}」的{{ typeLabel }}</PaneNote
+        >未找到匹配「{{ keyword.trim() }}」的{{ typeLabel }}</PaneNote
       >
       <ResList v-else>
         <ResItem
@@ -45,7 +45,7 @@
           :key="r.id"
           :to="{ query: { type, id: r.id } }"
           :title="r.id"
-          :count="formatCount(r.scriptCount)"
+          :count="`${formatCount(r.scriptCount)} 篇`"
           :selected="r.id === selectedId"
           :thumb="type === 'background' || type === 'image' ? 'wide' : 'square'"
           :contain="type === 'character' || type === 'item'"
@@ -112,9 +112,9 @@
             <button
               type="button"
               class="ak-btn ak-btn--ghost ak-btn--sm"
-              @click="copy(selectedId, '已复制 id')"
+              @click="copy(selectedId, '已复制 ID')"
             >
-              <AsIcon name="copy" :size="16" />复制 id
+              <AsIcon name="copy" :size="16" />复制 ID
             </button>
           </div>
         </div>
@@ -127,18 +127,17 @@
           label="筛选剧本"
         />
         <span v-if="usageState === 'ready'" class="story-dim">
-          已加载 {{ formatCount(usages.length)
-          }}{{
-            selected?.scriptCount
-              ? ` / ${formatCount(selected.scriptCount)}`
-              : ""
+          {{
+            usageCursor && selected?.scriptCount
+              ? `已加载 ${formatCount(usages.length)} / ${formatCount(selected.scriptCount)} 个剧本`
+              : `共 ${formatCount(usages.length)} 个剧本`
           }}
         </span>
       </div>
       <AkEmpty
         v-if="usageState === 'error' && usages.length === 0"
         icon="warn"
-        title="没加载出来"
+        title="剧本列表加载失败"
       >
         <template #extra>
           <button type="button" class="ak-btn ak-btn--sm" @click="loadUsages()">
@@ -152,7 +151,7 @@
       <AkEmpty
         v-else-if="groups.length === 0"
         icon="search"
-        :title="scriptFilter ? '没有符合筛选的剧本' : '没有剧本用到它'"
+        :title="scriptFilter ? '没有符合条件的剧本' : '暂无剧本使用该资源'"
       />
       <table v-else class="ak-table ak-table--compact">
         <tbody v-for="g in groups" :key="g.dir">
@@ -209,7 +208,7 @@
     <AkEmpty
       v-else-if="listState === 'ready'"
       icon="info"
-      :title="`从左边选一个${typeLabel}`"
+      :title="`请在左侧选择一个${typeLabel}`"
     />
   </SplitView>
 </template>

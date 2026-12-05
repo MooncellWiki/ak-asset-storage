@@ -1,5 +1,5 @@
 <template>
-  <PaneBox tag="aside" label="详情">
+  <PaneBox tag="aside" label="详情" head-nowrap>
     <template #head>
       <h2 class="detail__title">
         <ChangeMark v-if="kind" :kind="kind" />
@@ -19,31 +19,39 @@
       </button>
     </template>
 
-    <div class="compare">
+    <div class="compare" :class="{ 'compare--single': single }">
       <div
-        v-for="(side, index) in [before, after]"
-        :key="index"
+        v-for="side in sides"
+        :key="side.slot"
         class="compare__col"
-        :class="{ 'is-new': index === 1 }"
+        :class="{ 'is-new': side.isNew }"
       >
+        <div v-if="side.heading" class="compare__heading">
+          {{ side.heading }}
+        </div>
         <div class="compare__ver">{{ side.version }}</div>
         <div v-if="side.path" class="compare__path">{{ side.path }}</div>
         <template v-if="side.size != null">
           <div class="compare__size">{{ formatSize(side.size) }}</div>
           <span
-            v-if="index === 1 && delta != null && kind !== 'mov'"
+            v-if="side.isNew && !single && delta != null && kind !== 'mov'"
             class="compare__delta"
             :class="{ 'is-up': delta > 0, 'is-down': delta < 0 }"
           >
-            {{ kind === "same" ? "未变化" : formatDelta(delta) }}
+            {{ kind === "same" ? "大小未变" : formatDelta(delta) }}
           </span>
-          <div v-if="side.hash" class="compare__hash" :title="side.hash">
-            {{ side.hash.slice(0, 12) }}…
+          <div v-if="side.hash" class="compare__hash">
+            <code :title="side.hash">{{ side.hash.slice(0, 12) }}…</code>
+            <CopyButton
+              :text="side.hash"
+              :label="`复制 ${hashLabel ?? '校验值'}`"
+              :message="`已复制 ${hashLabel ?? '校验值'}`"
+            />
           </div>
-          <slot :name="index === 0 ? 'before-action' : 'after-action'" />
+          <slot :name="side.slot" />
         </template>
         <div v-else class="compare__none">
-          {{ side.missing ?? "这一版没有" }}
+          {{ side.missing ?? "此版本不存在" }}
         </div>
       </div>
     </div>
@@ -75,6 +83,9 @@ const props = defineProps<{
   kind?: ChangeKind;
   before: Side;
   after: Side;
+  /** Hide the left column when inspecting a single version without comparison. */
+  single?: boolean;
+  hashLabel?: string;
 }>();
 const emit = defineEmits<{ close: [] }>();
 defineSlots<{
@@ -83,6 +94,32 @@ defineSlots<{
   default?: () => unknown;
   foot?: () => unknown;
 }>();
+
+const sides = computed(() =>
+  props.single
+    ? [
+        {
+          ...props.after,
+          heading: "当前版本",
+          slot: "after-action" as const,
+          isNew: false,
+        },
+      ]
+    : [
+        {
+          ...props.before,
+          heading: "基准版本",
+          slot: "before-action" as const,
+          isNew: false,
+        },
+        {
+          ...props.after,
+          heading: "对比版本",
+          slot: "after-action" as const,
+          isNew: true,
+        },
+      ],
+);
 
 const delta = computed(() => {
   const { before, after } = props;
@@ -97,13 +134,15 @@ const delta = computed(() => {
 
 .detail {
   &__title {
+    flex: 1 1 0;
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     gap: 8px;
     min-width: 0;
     margin: 0;
-    font-size: var(--ak-fs-body);
+    font-size: var(--ak-fs-sm);
     font-weight: 700;
+    line-height: 1.45;
   }
 
   &__path {
@@ -113,11 +152,15 @@ const delta = computed(() => {
   }
 }
 
-// Old / new columns; the new side is tinted.
+// Old / new columns; the new side is subtly tinted.
 .compare {
   display: grid;
   grid-template-columns: 1fr 1fr;
   border-bottom: 1px solid var(--ak-border);
+
+  &--single {
+    grid-template-columns: 1fr;
+  }
 
   &__col {
     display: flex;
@@ -136,6 +179,13 @@ const delta = computed(() => {
     }
   }
 
+  &__heading {
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    color: var(--ak-fg-subtle);
+  }
+
   &__ver {
     font: 600 12px/1.3 var(--ak-font-mono);
     color: var(--ak-fg-muted);
@@ -149,6 +199,7 @@ const delta = computed(() => {
   }
 
   &__size {
+    margin-top: 2px;
     font: 700 var(--ak-fs-h3) / 1.2 var(--ak-font-label);
     font-variant-numeric: tabular-nums;
   }
@@ -169,12 +220,20 @@ const delta = computed(() => {
   }
 
   &__hash {
-    margin-bottom: 8px;
-    font: 12px/1.3 var(--ak-font-mono);
-    color: var(--ak-fg-muted);
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-bottom: 6px;
+
+    > code {
+      @include mono(12px);
+
+      color: var(--ak-fg-muted);
+    }
   }
 
   &__none {
+    margin-top: 4px;
     font-size: var(--ak-fs-sm);
     color: var(--ak-fg-subtle);
   }
@@ -184,6 +243,7 @@ const delta = computed(() => {
 
     &__col + &__col {
       border-left: 0;
+      border-top: 1px solid var(--ak-border);
     }
   }
 }

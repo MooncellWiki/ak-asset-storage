@@ -4,6 +4,7 @@
     :kind="kind"
     :before="beforeSide"
     :after="afterSide"
+    hash-label="SHA-256"
     @close="emit('close')"
   >
     <template v-if="before" #before-action>
@@ -22,7 +23,7 @@
     </template>
 
     <h3 class="detail__sub">历次变化</h3>
-    <PaneNote v-if="historyFailed">没拿到这个 bundle 的历史</PaneNote>
+    <PaneNote v-if="historyFailed">无法加载变更历史</PaneNote>
     <table v-else class="ak-table ak-table--compact">
       <tbody v-if="!history">
         <tr v-for="i in 3" :key="i">
@@ -51,7 +52,7 @@
           <td class="detail__num">{{ formatSize(b.fileSize) }}</td>
         </tr>
         <tr v-if="history.length === 0">
-          <td class="detail__dim" colspan="2">没有记录</td>
+          <td class="detail__dim" colspan="2">暂无变更记录</td>
         </tr>
       </tbody>
     </table>
@@ -107,7 +108,7 @@ const beforeSide = computed(() => ({
   path: props.kind === "mov" ? props.before?.path : undefined,
   size: props.before?.fileSize,
   hash: props.before?.fileHash,
-  missing: props.left ? "这一版没有" : "此前没有",
+  missing: props.left ? "此版本不存在" : "首次出现",
 }));
 const afterSide = computed(() => ({
   version: props.right.resVersion,

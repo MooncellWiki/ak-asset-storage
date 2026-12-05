@@ -25,13 +25,13 @@
         v-model="keyword"
         class="manifest-search"
         size="sm"
-        placeholder="搜索这个版本里的资源"
+        placeholder="搜索当前版本的资源"
         label="搜索资源"
       />
     </template>
   </AsToolbar>
 
-  <AkEmpty v-if="state === 'error'" code="503" title="暂时拿不到版本列表">
+  <AkEmpty v-if="state === 'error'" code="503" title="无法加载版本列表">
     <template #extra>
       <button type="button" class="ak-btn ak-btn--sm" @click="reload">
         <AsIcon name="refresh" :size="16" />重试
@@ -41,23 +41,23 @@
   <AkEmpty
     v-else-if="state === 'ready' && route.query.version && !current"
     icon="warn"
-    :title="`没有版本 ${route.query.version}`"
+    :title="`未找到版本 ${route.query.version}`"
   />
   <AkEmpty
     v-else-if="current && !hasManifest(current)"
     icon="info"
-    title="这个版本还没有导入清单"
+    title="该版本尚未导入资源清单"
   />
 
   <SplitView v-else side-label="目录">
     <template #side>
       <template v-if="searching">
-        <PaneNote v-if="searchFailed">搜索失败，稍后再试</PaneNote>
+        <PaneNote v-if="searchFailed">搜索失败，请稍后再试</PaneNote>
         <PaneNote v-else-if="!resultTree"
           ><AkSkeleton text :repeat="6"
         /></PaneNote>
         <PaneNote v-else-if="resultTree.roots.length === 0"
-          >没有匹配「{{ keyword.trim() }}」的资源</PaneNote
+          >未找到匹配「{{ keyword.trim() }}」的资源</PaneNote
         >
         <FileTree
           v-else
@@ -80,7 +80,7 @@
         :children-of="tree.childrenOf"
         :expanded="tree.expanded.value"
         :selected="path"
-        :empty-note="(p) => (tree.failed(p) ? '没加载出来' : '空目录')"
+        :empty-note="(p) => (tree.failed(p) ? '加载失败' : '空目录')"
         @select="navigate($event.path)"
         @toggle="tree.toggle"
       />
@@ -89,9 +89,9 @@
       <span class="manifest-dim">{{ formatCount(results.length) }} 条结果</span>
     </template>
 
-    <PaneBox v-if="path" label="资源">
+    <PaneBox v-if="showDetailPane" label="资源归属">
       <template #head>
-        <PathBar :segments="segments" :copy="path" copy-label="复制资源名" />
+        <PathBar :segments="segments" :copy="path" copy-label="复制路径" />
       </template>
       <template v-if="detail?.bundleHash" #head-end>
         <button
@@ -99,14 +99,12 @@
           class="ak-btn ak-btn--primary ak-btn--sm"
           @click="saveBundle"
         >
-          <AsIcon name="download" :size="16" />下载 bundle
+          <AsIcon name="download" :size="16" />下载所属资源包
         </button>
       </template>
-      <PaneNote v-if="!detail && (loading || (current && !siblings))"
-        ><AkSkeleton text :repeat="3"
-      /></PaneNote>
-      <KvList v-else-if="detail">
-        <dt>Bundle</dt>
+      <PaneNote v-if="!detail"><AkSkeleton text :repeat="3" /></PaneNote>
+      <KvList v-else>
+        <dt>所属资源包</dt>
         <dd>
           <span class="manifest-mono">{{ detail.bundlePath }}</span>
           <span v-if="detail.bundleSize != null" class="manifest-dim">{{
@@ -116,7 +114,7 @@
             v-if="historyLink"
             class="ak-btn ak-btn--ghost ak-btn--xs"
             :to="historyLink"
-            >历次变化</RouterLink
+            >变更历史</RouterLink
           >
         </dd>
         <template v-if="detail.assetPath">
@@ -124,14 +122,18 @@
           <dd class="manifest-mono">{{ detail.assetPath }}</dd>
         </template>
         <template v-if="detail.shortName">
-          <dt>短名</dt>
+          <dt>资源短名</dt>
           <dd class="manifest-mono">{{ detail.shortName }}</dd>
         </template>
         <template v-if="detail.bundleHash">
           <dt>SHA-256</dt>
           <dd class="manifest-hash">
-            {{ detail.bundleHash }}
-            <CopyButton :text="detail.bundleHash" label="复制哈希" />
+            <span>{{ detail.bundleHash }}</span>
+            <CopyButton
+              :text="detail.bundleHash"
+              label="复制 SHA-256"
+              message="已复制 SHA-256"
+            />
           </dd>
         </template>
       </KvList>
@@ -139,10 +141,16 @@
 
     <PaneBox :label="listingTitle">
       <template #head>
-        <h2 class="manifest-title">
+        <h2 v-if="showDetailPane" class="manifest-title">
           <AsIcon name="folder" :size="16" />
           <span class="manifest-mono">{{ listingTitle }}</span>
         </h2>
+        <PathBar
+          v-else
+          :segments="segments"
+          :copy="path || undefined"
+          copy-label="复制路径"
+        />
       </template>
       <template v-if="listing && failedDir == null" #head-end>
         <span class="manifest-dim">{{ formatCount(listing.length) }} 项</span>
@@ -158,7 +166,7 @@
         </button>
       </PaneNote>
       <PaneNote v-else-if="path && siblings && !selected"
-        >找不到这个路径</PaneNote
+        >未找到该路径</PaneNote
       >
       <PaneNote v-else-if="!listing"><AkSkeleton text :repeat="6" /></PaneNote>
       <PaneNote v-else-if="listing.length === 0">空目录</PaneNote>
@@ -181,7 +189,7 @@
                 <span class="manifest-mono">{{ e.name }}</span>
               </RouterLink>
             </td>
-            <td class="manifest-dim">{{ e.isDir ? "目录" : "资源" }}</td>
+            <td class="manifest-kind">{{ e.isDir ? "目录" : "资源" }}</td>
           </tr>
         </tbody>
       </table>
@@ -310,6 +318,12 @@ const failedDir = computed(() =>
 );
 const detail = shallowRef<AssetDetail>();
 const loading = ref(false);
+const showDetailPane = computed(
+  () =>
+    Boolean(path.value) &&
+    selected.value?.nodeType !== "directory" &&
+    (loading.value || detail.value != null),
+);
 
 watch(
   [() => current.value?.id, path],
@@ -353,7 +367,7 @@ const segments = computed<PathSegment[]>(() => {
   const version = current.value?.resVersion;
   const parts = path.value ? path.value.split("/") : [];
   return [
-    { label: version ?? "清单", to: { query: { version } } },
+    { label: version ?? "根目录", to: { query: { version } } },
     ...parts.map((name, i) => ({
       label: name,
       to: { query: { version, path: parts.slice(0, i + 1).join("/") } },
@@ -434,6 +448,14 @@ const searching = computed(() => keyword.value.trim() !== "");
 
 .manifest-dim {
   color: var(--ak-fg-muted);
+}
+
+.manifest-kind {
+  width: 5rem;
+  text-align: right;
+  white-space: nowrap;
+  color: var(--ak-fg-muted);
+  font-size: var(--ak-fs-xs);
 }
 
 .manifest-title {

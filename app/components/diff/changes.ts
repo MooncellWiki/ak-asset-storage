@@ -72,7 +72,7 @@ interface ChangeDirectory {
 }
 
 /** Builds FileTree nodes and aggregates the visible changes in each directory. */
-export function buildChangeTree(changes: PathChange[]) {
+export function buildChangeTree(changes: PathChange[], showMarks = true) {
   const directories = new Map<string, ChangeDirectory>();
 
   function directory(path: string): ChangeDirectory {
@@ -101,7 +101,7 @@ export function buildChangeTree(changes: PathChange[]) {
         name: splitPath(path).name,
         path,
         isDir: false,
-        mark: change.kind,
+        mark: showMarks ? change.kind : undefined,
       });
       for (let p = parent; p && !ancestors.has(p); p = parentPath(p))
         ancestors.add(p);

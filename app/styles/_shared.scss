@@ -21,17 +21,17 @@ $bp-phone: 639px;
   white-space: nowrap;
 }
 
-// Row actions that only show on the hovered / focused / selected row.
-// Opacity rather than visibility keeps them reachable with Tab; devices
-// without hover always show them.
+// Row actions stay subtly visible so users know they exist, and reach full
+// contrast on row hover, focus, or selection.
 @mixin row-actions {
   display: inline-flex;
   gap: 4px;
   white-space: nowrap;
+  transition: opacity var(--ak-dur-fast);
 
   @media (hover: hover) {
     tr:not(:hover, :focus-within, .is-selected) & {
-      opacity: 0;
+      opacity: 0.45;
     }
   }
 }

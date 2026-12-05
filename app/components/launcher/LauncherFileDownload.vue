@@ -69,8 +69,8 @@ watch(
 );
 
 const status = computed(() => {
-  if (loading.value) return "正在读取归档状态…";
-  if (!file.value) return "无法获取归档状态";
+  if (loading.value) return "查询归档状态…";
+  if (!file.value) return "暂无法查询状态";
   if (file.value.retriesExhausted) return "归档失败";
   return file.value.lastError ? "等待重试" : "待归档";
 });

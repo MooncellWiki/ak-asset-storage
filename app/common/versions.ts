@@ -89,15 +89,16 @@ export function hasManifest(v: Version | undefined): boolean {
   return v?.assetMappingStatus === "ready";
 }
 
-/** Status tag of a version: ready, still downloading, or importing the manifest. */
+/** Status of a version: ready, still downloading, or importing the manifest. */
 export function versionStatus(v: Version): {
   label: string;
   variant: "success" | "warning";
+  pending: boolean;
 } {
-  if (!v.isReady) return { label: "下载中", variant: "warning" };
+  if (!v.isReady) return { label: "下载中", variant: "warning", pending: true };
   if (v.assetMappingStatus === "importing")
-    return { label: "正在导入清单", variant: "warning" };
-  return { label: "已就绪", variant: "success" };
+    return { label: "导入清单中", variant: "warning", pending: true };
+  return { label: "已就绪", variant: "success", pending: false };
 }
 
 /** Arguments for a torappu run that unpacks `v` against `prev`. */

@@ -1,14 +1,13 @@
 <template>
-  <PageHeader title="PC 启动器归档" en="PC Launcher" />
-
-  <AkCollapseItem title="各版本归档进度" @toggle.once="progressOpened = true">
-    <LauncherArchiveProgress v-if="progressOpened" />
-  </AkCollapseItem>
+  <PageHeader title="PC 客户端" en="PC Client">
+    <PageTool icon="history" @click="openProgress">归档进度</PageTool>
+    <PageTool v-if="pair" icon="link" @click="copyLink">复制链接</PageTool>
+  </PageHeader>
 
   <AkEmpty
     v-if="!releases.length && releasesError"
     :icon="false"
-    title="加载发布列表失败"
+    title="无法加载版本列表"
   >
     <template #icon
       ><AsIcon name="warn" :size="48" class="ak-empty__icon"
@@ -22,7 +21,7 @@
   <AkEmpty
     v-else-if="!releases.length && !loadingReleases"
     :icon="false"
-    title="暂无 PC 发布"
+    title="暂无 PC 客户端记录"
   >
     <template #icon
       ><AsIcon name="empty" :size="48" class="ak-empty__icon"
@@ -45,7 +44,7 @@
         <button
           type="button"
           class="ak-btn ak-btn--icon ak-btn--sm launcher-swap"
-          title="交换版本"
+          title="交换基准与对比版本"
           aria-label="交换版本"
           :disabled="sameRelease"
           @click="swap"
@@ -67,51 +66,71 @@
           @click="loadReleases(true)"
         >
           <AsIcon name="history" :size="16" />
-          {{ loadingReleases ? "正在加载…" : "更多发布" }}
+          {{ loadingReleases ? "加载中…" : "加载更早" }}
         </button>
       </div>
-      <KindToggles
-        v-if="!sameRelease"
-        v-model="kinds"
-        :counts="diffReady ? counts : undefined"
-      />
-      <template #end>
+      <div class="launcher-filters">
+        <KindToggles
+          v-if="!sameRelease"
+          v-model="kinds"
+          :counts="diffReady ? counts : undefined"
+        />
         <AkSearch
           v-model="keyword"
+          class="launcher-search"
           size="sm"
           placeholder="筛选路径"
           label="筛选路径"
         />
-      </template>
+      </div>
     </AsToolbar>
 
     <AkMessage v-if="releasesError" class="launcher-message" variant="danger">
       {{ releasesError }}
     </AkMessage>
 
-    <SplitView side-label="文件树">
+    <SplitView side-label="目录" narrow>
       <template #side>
         <PaneNote v-if="loadingDiff"><AkSkeleton text :repeat="8" /></PaneNote>
         <FileTree
           v-else-if="diffReady"
-          :label="sameRelease ? '归档文件树' : '版本差异文件树'"
+          :label="sameRelease ? '安装文件目录' : '有变更的目录'"
           :roots="tree.roots"
           :children-of="tree.childrenOf"
           :expanded="expanded"
           :selected="detail ? changeFileId(detail.path) : directory"
           :expand-all="q.trim() !== ''"
           :highlight="q"
-          :empty-note="() => '没有符合筛选的文件'"
+          :empty-note="() => '没有符合条件的文件'"
           @select="selectTreeNode"
           @toggle="toggle"
         />
       </template>
       <template v-if="release" #side-foot>
-        <LauncherReleaseSummary
-          class="launcher-progress"
-          :release="release"
-          :manifest-url="manifestUrl"
-        />
+        <button type="button" class="launcher-status" @click="infoOpen = true">
+          <span class="launcher-status__row">
+            <span
+              class="launcher-status__dot"
+              :class="{ 'is-ready': release.readyAt }"
+              aria-hidden="true"
+            ></span>
+            <span class="launcher-status__label">
+              {{ release.readyAt ? "归档完成" : "归档中" }}
+            </span>
+            <span class="launcher-status__meta">
+              {{ releaseProgress }}% · {{ formatSize(release.totalBytes) }}
+            </span>
+            <span class="launcher-status__more">详情</span>
+          </span>
+          <span
+            v-if="!release.readyAt"
+            class="ak-progress ak-progress--sm launcher-status__bar"
+            :style="{ '--_v': `${releaseProgress}%` }"
+            role="progressbar"
+            aria-label="已归档文件比例"
+            :aria-valuenow="releaseProgress"
+          />
+        </button>
       </template>
 
       <PaneBox
@@ -120,10 +139,22 @@
         :aria-busy="loadingDiff"
       >
         <template #head>
-          <h2 class="launcher-heading">
-            <AsIcon :name="sameRelease ? 'folder' : 'diff'" :size="16" />
-            {{ resultLabel }}
-          </h2>
+          <nav class="launcher-crumbs" aria-label="所在位置">
+            <template v-for="(seg, i) in dirSegments" :key="seg.path">
+              <i v-if="i > 0">/</i>
+              <b v-if="i === dirSegments.length - 1" aria-current="page">{{
+                seg.label
+              }}</b>
+              <button
+                v-else
+                type="button"
+                class="launcher-crumbs__link"
+                @click="directory = seg.path"
+              >
+                {{ seg.label }}
+              </button>
+            </template>
+          </nav>
           <span v-if="diffReady" class="launcher-count">
             {{ formatCount(rows.length) }} 项
           </span>
@@ -145,7 +176,9 @@
         <AkEmpty
           v-else-if="!rows.length"
           :icon="false"
-          :title="noChanges ? '两次发布没有文件差异' : '没有符合筛选的文件'"
+          :title="
+            noChanges ? '这两个版本之间没有文件变更' : '没有符合条件的文件'
+          "
         >
           <template #icon>
             <AsIcon
@@ -161,7 +194,7 @@
               class="ak-btn ak-btn--sm"
               @click="kinds.same = true"
             >
-              显示未变更
+              显示未变更文件
             </button>
             <button
               v-else
@@ -175,9 +208,9 @@
         </AkEmpty>
         <LauncherChangeTable
           v-else
-          :aria-label="sameRelease ? '文件清单' : '版本差异表'"
           :changes="pageRows"
           :selected="detail?.path"
+          :single="sameRelease"
           @select="selectedFile = $event"
         />
         <template v-if="rows.length > PAGE_SIZE" #foot>
@@ -195,6 +228,7 @@
           :change="detail"
           :before="baseRelease"
           :after="release"
+          :duplicates="duplicates"
           @close="closeDetail"
         />
       </template>
@@ -214,15 +248,27 @@
         :change="detail"
         :before="baseRelease"
         :after="release"
+        :duplicates="duplicates"
         @close="closeDetail"
       />
     </AkDialog>
+
+    <AkDialog v-model="infoOpen" title="版本归档信息" size="md">
+      <LauncherReleaseSummary
+        v-if="release"
+        :release="release"
+        :manifest-url="manifestUrl"
+      />
+    </AkDialog>
   </template>
+
+  <AkDialog v-model="progressOpen" title="各版本归档进度" size="md">
+    <LauncherArchiveProgress v-if="progressLoaded" />
+  </AkDialog>
 </template>
 
 <script setup lang="ts">
 import {
-  AkCollapseItem,
   AkDialog,
   AkEmpty,
   AkMessage,
@@ -235,8 +281,14 @@ import { useMediaQuery } from "@vueuse/core";
 import { computed, onMounted, ref, shallowRef, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { client } from "~/common/client";
-import { fetchLauncherReleases } from "~/common/launcher";
-import { formatCount, parentPath } from "~/common/utils";
+import { useCopy } from "~/common/clipboard";
+import {
+  archivedFilePercent,
+  duplicatePackageVersions,
+  fetchLauncherReleases,
+  formatReleaseLabel,
+} from "~/common/launcher";
+import { formatCount, formatSize, parentPath } from "~/common/utils";
 import AsIcon from "~/components/AsIcon.vue";
 import {
   buildChangeTree,
@@ -254,6 +306,7 @@ import PaneNote from "~/components/layout/PaneNote.vue";
 import SplitView from "~/components/layout/SplitView.vue";
 import VersionSelect from "~/components/layout/VersionSelect.vue";
 import PageHeader from "~/components/PageHeader.vue";
+import PageTool from "~/components/PageTool.vue";
 import FileTree from "~/components/tree/FileTree.vue";
 import type { LauncherRelease } from "~/common/launcher";
 import type { LauncherChange } from "~/components/launcher/LauncherChangeTable.vue";
@@ -268,11 +321,19 @@ const CHANGE_KINDS = new Map<string, LauncherChange["kind"]>([
 ]);
 const route = useRoute();
 const router = useRouter();
+const copy = useCopy();
 const releases = ref<LauncherRelease[]>([]);
-const progressOpened = ref(false);
+const progressOpen = ref(false);
+const progressLoaded = ref(false);
+const infoOpen = ref(false);
 const nextBefore = ref<number | null>();
 const loadingReleases = ref(true);
 const releasesError = ref("");
+
+function openProgress() {
+  progressLoaded.value = true;
+  progressOpen.value = true;
+}
 
 interface ReleasePair {
   from: number;
@@ -325,10 +386,14 @@ const release = computed(() =>
 const baseRelease = computed(() =>
   releases.value.find((r) => r.id === pair.value?.from),
 );
+const releaseProgress = computed(() =>
+  release.value ? archivedFilePercent(release.value) : 0,
+);
+const duplicates = computed(() => duplicatePackageVersions(releases.value));
 const options = computed(() =>
   releases.value.map((r) => ({
     value: r.id,
-    label: `#${r.id} · ${r.packageVersion} / ${r.gameVersion} · ${r.manifestMd5.slice(0, 10)}`,
+    label: formatReleaseLabel(r, duplicates.value),
   })),
 );
 const manifestUrl = computed(() => {
@@ -354,7 +419,7 @@ const {
 const visible = computed(() =>
   sameRelease.value ? matched.value : filteredChanges.value,
 );
-const tree = computed(() => buildChangeTree(visible.value));
+const tree = computed(() => buildChangeTree(visible.value, !sameRelease.value));
 const expanded = ref(new Set([""]));
 const directory = ref("");
 const selectedFile = ref<string>();
@@ -402,6 +467,15 @@ function resetView() {
   expanded.value.add("");
 }
 
+const dirSegments = computed(() => {
+  const segments = [{ label: "全部", path: "" }];
+  const parts = directory.value ? directory.value.split("/") : [];
+  parts.forEach((label, i) => {
+    segments.push({ label, path: parts.slice(0, i + 1).join("/") });
+  });
+  return segments;
+});
+
 const noChanges = computed(
   () =>
     !sameRelease.value &&
@@ -410,12 +484,15 @@ const noChanges = computed(
 );
 const rows = computed(() => {
   const dir = directory.value;
-  if (!withSubdirs.value) {
-    return visible.value.filter((change) => parentPath(change.path) === dir);
-  }
-  return dir
-    ? visible.value.filter((change) => change.path.startsWith(`${dir}/`))
-    : visible.value;
+  const order = { add: 0, chg: 1, mov: 2, rem: 3, same: 4 };
+  const list = !withSubdirs.value
+    ? visible.value.filter((change) => parentPath(change.path) === dir)
+    : dir
+      ? visible.value.filter((change) => change.path.startsWith(`${dir}/`))
+      : visible.value;
+  return sameRelease.value
+    ? list
+    : [...list].sort((a, b) => order[a.kind] - order[b.kind]);
 });
 const page = ref(1);
 watch(rows, () => {
@@ -433,6 +510,10 @@ const range = computed(
 
 function swap() {
   if (pair.value) setPair({ from: pair.value.to, to: pair.value.from });
+}
+
+function copyLink() {
+  void copy(location.href, "已复制链接");
 }
 
 /** Mirrors the API's order: newest package version first, then newest id. */
@@ -465,7 +546,7 @@ async function loadReleases(more = false) {
     nextBefore.value = data.nextBefore;
   } catch (err) {
     releasesError.value =
-      err instanceof Error ? err.message : "加载发布列表失败";
+      err instanceof Error ? err.message : "无法加载版本列表";
   } finally {
     loadingReleases.value = false;
   }
@@ -495,7 +576,7 @@ async function loadDiff() {
             { params: { path: { id } } },
           );
           if (!data)
-            throw new Error(`加载发布 #${id} 失败（${response.status}）`);
+            throw new Error(`无法加载版本 #${id}（HTTP ${response.status}）`);
           return data;
         }),
       );
@@ -506,16 +587,16 @@ async function loadDiff() {
       params: { query: { from, to } },
     });
     if (request !== diffRequest) return;
-    if (!data) throw new Error(`比较发布失败（${response.status}）`);
+    if (!data) throw new Error(`无法加载版本差异（HTTP ${response.status}）`);
     changes.value = data.map((change) => {
       const kind = CHANGE_KINDS.get(change.change);
-      if (!kind) throw new Error("比较发布失败（未知的文件变更类型）");
+      if (!kind) throw new Error("无法加载版本差异（未知的变更类型）");
       return { ...change, kind };
     });
     diffReady.value = true;
   } catch (err) {
     if (request === diffRequest)
-      diffError.value = err instanceof Error ? err.message : "比较发布失败";
+      diffError.value = err instanceof Error ? err.message : "无法加载版本差异";
   } finally {
     if (request === diffRequest) loadingDiff.value = false;
   }
@@ -535,15 +616,6 @@ onMounted(() => void loadReleases());
   margin-bottom: var(--ak-space-4);
 }
 
-.launcher-heading {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--ak-space-2);
-  margin: 0;
-  font-size: var(--ak-fs-sm);
-  font-weight: 700;
-}
-
 .launcher-versions {
   display: flex;
   flex-wrap: wrap;
@@ -553,8 +625,130 @@ onMounted(() => void loadReleases());
 }
 
 .launcher-select {
-  width: 20rem;
+  min-width: 12rem;
+}
+
+.launcher-filters {
+  flex: 1 1 36rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ak-space-2) var(--ak-space-3);
   min-width: 0;
+}
+
+.launcher-search {
+  width: min(100%, 240px);
+  margin-left: auto;
+
+  @media (max-width: $bp-phone) {
+    width: 100%;
+    margin-left: 0;
+  }
+}
+
+.launcher-crumbs {
+  @include mono(15px);
+
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+  min-width: 0;
+  line-height: 1.4;
+
+  > i {
+    font-style: normal;
+    color: var(--ak-fg-subtle);
+  }
+
+  > b {
+    font-weight: 700;
+    color: var(--ak-fg);
+    overflow-wrap: anywhere;
+  }
+
+  &__link {
+    all: unset;
+    color: var(--ak-link);
+    cursor: pointer;
+
+    &:hover {
+      text-decoration: underline;
+    }
+
+    &:focus-visible {
+      outline: 2px solid var(--ak-focus);
+      outline-offset: 2px;
+    }
+  }
+}
+
+.launcher-status {
+  all: unset;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  padding: 2px 0;
+  font-size: var(--ak-fs-xs);
+  color: var(--ak-fg-secondary);
+  cursor: pointer;
+
+  &:hover &__more {
+    color: var(--ak-link);
+    text-decoration: underline;
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--ak-focus);
+    outline-offset: 2px;
+  }
+
+  &__row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  &__dot {
+    flex: none;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--ak-info);
+
+    &.is-ready {
+      background: var(--ak-success);
+    }
+  }
+
+  &__label {
+    font-weight: 600;
+    white-space: nowrap;
+  }
+
+  &__meta {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+    color: var(--ak-fg-muted);
+  }
+
+  &__more {
+    flex: none;
+    margin-left: auto;
+    color: var(--ak-fg-muted);
+    white-space: nowrap;
+  }
+
+  &__bar {
+    display: block;
+  }
 }
 
 .launcher-count {
@@ -562,16 +756,8 @@ onMounted(() => void loadReleases());
   font-variant-numeric: tabular-nums;
 }
 
-.launcher-progress {
-  width: 100%;
-}
-
 .launcher-pager {
   margin-left: auto;
-}
-
-.launcher-results {
-  container-type: inline-size;
 }
 
 .launcher-detail-dialog {
@@ -585,14 +771,10 @@ onMounted(() => void loadReleases());
 }
 
 @media (max-width: $bp-phone) {
-  .launcher-versions,
-  .launcher-toolbar :deep(.toolbar__end) {
-    width: 100%;
-  }
-
   .launcher-versions {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
+    width: 100%;
   }
 
   .launcher-select {

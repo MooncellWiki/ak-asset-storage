@@ -47,7 +47,7 @@
       aria-label="正在加载归档进度"
     />
     <AkMessage v-else-if="error" variant="danger">
-      {{ error instanceof Error ? error.message : "加载归档进度失败" }}
+      {{ error instanceof Error ? error.message : "无法加载归档进度" }}
       <button type="button" class="ak-btn ak-btn--sm" @click="loadPage()">
         重试
       </button>
@@ -56,23 +56,20 @@
       <table class="ak-table ak-table--compact" aria-label="各版本归档进度">
         <thead>
           <tr>
-            <th scope="col">包版本</th>
+            <th scope="col">安装包版本</th>
             <th scope="col">文件进度</th>
-            <th scope="col">已归档 / 总数据量</th>
+            <th scope="col" class="archive-progress__num">已归档 / 总大小</th>
           </tr>
         </thead>
         <tbody>
           <tr v-for="release in page.releases" :key="release.id">
             <td>
               <div class="archive-progress__version">
-                {{ release.packageVersion }} <small>#{{ release.id }}</small>
+                {{ release.packageVersion }}
+                <small>{{ release.gameVersion }}</small>
               </div>
-              <AkTag
-                :variant="release.readyAt ? 'success' : 'info'"
-                size="sm"
-                dot
-              >
-                {{ release.readyAt ? "归档完成" : "归档中" }}
+              <AkTag v-if="!release.readyAt" variant="info" size="sm" dot>
+                归档中
               </AkTag>
             </td>
             <td>
@@ -83,7 +80,7 @@
                 :label="`${formatCount(release.archivedFiles)} / ${formatCount(release.totalFiles)}`"
               />
             </td>
-            <td>
+            <td class="archive-progress__num">
               <span>{{ formatSize(release.archivedBytes) }}</span> /
               <span>{{ formatSize(release.totalBytes) }}</span>
             </td>
@@ -94,10 +91,10 @@
     <p v-else role="status" class="archive-progress__empty">
       {{
         cursors.length
-          ? "本页已无更多发布"
+          ? "没有更多版本了"
           : pendingOnly
             ? "暂无未完成的归档"
-            : "暂无 PC 发布"
+            : "暂无 PC 客户端记录"
       }}
     </p>
   </div>
@@ -179,9 +176,16 @@ function nextPage() {
     }
   }
 
+  &__num {
+    @include num;
+  }
+
   &__version {
     @include mono;
 
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
     overflow-wrap: anywhere;
 
     small {

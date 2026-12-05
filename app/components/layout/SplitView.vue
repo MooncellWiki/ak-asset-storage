@@ -51,11 +51,11 @@ $sticky-height: calc(100vh - var(--ak-header-h) - var(--ak-space-8));
   align-items: start;
 
   &--narrow {
-    grid-template-columns: 240px minmax(0, 1fr);
+    grid-template-columns: 260px minmax(0, 1fr);
   }
 
   &--detail {
-    grid-template-columns: 240px minmax(0, 1fr) 360px;
+    grid-template-columns: 260px minmax(0, 1fr) 360px;
   }
 
   &__side {

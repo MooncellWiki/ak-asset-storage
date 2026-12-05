@@ -8,7 +8,7 @@
         :aria-pressed="area === 'raw'"
         @click="switchArea('raw')"
       >
-        解包产物
+        解包素材
       </button>
       <button
         type="button"
@@ -42,7 +42,7 @@
           ><AkSkeleton text :repeat="6"
         /></PaneNote>
         <PaneNote v-else-if="resultTree.roots.length === 0"
-          >没有匹配「{{ keyword.trim() }}」的文件</PaneNote
+          >未找到匹配「{{ keyword.trim() }}」的文件</PaneNote
         >
         <FileTree
           v-else
@@ -57,7 +57,7 @@
           @select="go(`${root}/${$event.path}`)"
         />
       </template>
-      <PaneNote v-else-if="tree.failed(root)">没有这个目录</PaneNote>
+      <PaneNote v-else-if="tree.failed(root)">目录不存在或无法访问</PaneNote>
       <PaneNote v-else-if="!roots"><AkSkeleton text :repeat="10" /></PaneNote>
       <FileTree
         v-else
@@ -66,7 +66,7 @@
         :children-of="tree.childrenOf"
         :expanded="tree.expanded.value"
         :selected="path"
-        :empty-note="(p) => (tree.failed(p) ? '没加载出来' : '空目录')"
+        :empty-note="(p) => (tree.failed(p) ? '加载失败' : '空目录')"
         @select="go($event.path)"
         @toggle="tree.toggle"
       />
@@ -75,7 +75,7 @@
       <span class="files-dim">
         {{
           results.truncated
-            ? `只列出前 ${results.list.length} 项，换个更具体的关键词`
+            ? `仅显示前 ${results.list.length} 项，请输入更具体的关键词`
             : `${formatCount(results.list.length)} 项`
         }}
       </span>
@@ -87,12 +87,12 @@
 
     <PaneBox v-else-if="current.kind === 'missing'">
       <template #head><PathBar :segments="segments" /></template>
-      <AkEmpty code="404" title="没有这个文件或目录">
+      <AkEmpty code="404" title="未找到该文件或目录">
         <template #extra>
           <RouterLink
             class="ak-btn ak-btn--sm"
             :to="linkFor({ path: parentPath(path) || root })"
-            >回到上一级</RouterLink
+            >返回上级目录</RouterLink
           >
         </template>
       </AkEmpty>
@@ -253,7 +253,7 @@ function switchArea(to: "raw" | "gamedata") {
   if (to !== area.value) go(to === "raw" ? "raw" : `gamedata/${LATEST}`);
 }
 const versionOptions = computed(() => [
-  { label: "latest", value: LATEST },
+  { label: "latest（最新）", value: LATEST },
   ...gamedataDirs.value.map((d) => ({ label: d, value: d })),
 ]);
 const versionModel = computed({
@@ -433,10 +433,10 @@ watch([q, root], async ([text, r]) => {
     else
       searchError.value =
         response.status === 503
-          ? "搜索繁忙或索引还在准备，稍后再试"
-          : "搜索失败，稍后再试";
+          ? "搜索索引正在准备中，请稍后再试"
+          : "搜索失败，请稍后再试";
   } catch {
-    if (seq === searchSeq) searchError.value = "连不上搜索服务";
+    if (seq === searchSeq) searchError.value = "无法连接到搜索服务";
   }
 });
 /**

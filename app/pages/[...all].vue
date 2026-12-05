@@ -1,8 +1,8 @@
 <template>
-  <PageHeader title="没有这个页面" en="Not Found" />
-  <AkEmpty code="404" title="这个地址没有对应的页面">
+  <PageHeader title="页面不存在" en="Not Found" />
+  <AkEmpty code="404" title="未找到对应的页面">
     <template #extra>
-      <RouterLink class="ak-btn ak-btn--sm" to="/">回到版本列表</RouterLink>
+      <RouterLink class="ak-btn ak-btn--sm" to="/">返回版本列表</RouterLink>
     </template>
   </AkEmpty>
 </template>

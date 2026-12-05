@@ -6,15 +6,20 @@
         <span class="header__wordmark">AK ASSETS</span>
       </RouterLink>
       <nav class="header__nav" aria-label="主导航">
-        <RouterLink
-          v-for="item in NAV"
-          :key="item.to"
-          :to="item.to"
-          :class="{ 'is-active': item === active }"
-          :aria-current="item === active ? 'page' : undefined"
-        >
-          {{ item.label }}
-        </RouterLink>
+        <template v-for="item in NAV" :key="item.to">
+          <span
+            v-if="item.dividerBefore"
+            class="header__nav-sep"
+            aria-hidden="true"
+          ></span>
+          <RouterLink
+            :to="item.to"
+            :class="{ 'is-active': item === active }"
+            :aria-current="item === active ? 'page' : undefined"
+          >
+            {{ item.label }}
+          </RouterLink>
+        </template>
       </nav>
       <button
         type="button"
@@ -27,7 +32,7 @@
         <span class="search-trigger__icon"
           ><AsIcon name="search" :size="16"
         /></span>
-        <span class="search-trigger__label">搜索文件、资源、bundle</span>
+        <span class="search-trigger__label">搜索文件、清单、资源包</span>
         <kbd class="ak-kbd">{{ isMac ? "⌘K" : "Ctrl K" }}</kbd>
       </button>
       <div class="header__tools">
@@ -64,24 +69,30 @@ import type { ThemeMode } from "~/common/theme";
 
 const route = useRoute();
 
-const NAV = [
-  {
-    to: "/launcher",
-    label: "PC 归档",
-    match: (p: string) => p.startsWith("/launcher"),
-  },
-  { to: "/", label: "版本", match: (p: string) => p === "/" },
-  { to: "/diff", label: "变更", match: (p: string) => p.startsWith("/diff") },
+const NAV: {
+  to: string;
+  label: string;
+  match: (p: string) => boolean;
+  dividerBefore?: boolean;
+}[] = [
+  { to: "/", label: "版本", match: (p) => p === "/" },
+  { to: "/diff", label: "变更", match: (p) => p.startsWith("/diff") },
   {
     to: "/manifest",
     label: "清单",
-    match: (p: string) => p.startsWith("/manifest"),
+    match: (p) => p.startsWith("/manifest"),
   },
-  { to: "/asset", label: "文件", match: (p: string) => p.startsWith("/asset") },
+  { to: "/asset", label: "文件", match: (p) => p.startsWith("/asset") },
   {
     to: "/story",
     label: "剧情资源",
-    match: (p: string) => p.startsWith("/story"),
+    match: (p) => p.startsWith("/story"),
+  },
+  {
+    to: "/launcher",
+    label: "PC 客户端",
+    match: (p) => p.startsWith("/launcher"),
+    dividerBefore: true,
   },
 ];
 const active = computed(() => NAV.find((item) => item.match(route.path)));
@@ -92,8 +103,8 @@ const THEMES: {
   icon: "monitor" | "sun" | "moon";
 }[] = [
   { mode: "os", label: "跟随系统", icon: "monitor" },
-  { mode: "light", label: "亮", icon: "sun" },
-  { mode: "dark", label: "暗", icon: "moon" },
+  { mode: "light", label: "浅色", icon: "sun" },
+  { mode: "dark", label: "深色", icon: "moon" },
 ];
 
 const isMac = /Mac|iPhone|iPad/u.test(navigator.platform);
@@ -228,6 +239,15 @@ const logoFailed = ref(false);
         }
       }
     }
+  }
+
+  &__nav-sep {
+    flex: none;
+    align-self: center;
+    width: 1px;
+    height: 16px;
+    margin: 0 6px;
+    background: var(--ak-chrome-line-strong);
   }
 
   &__tools {
@@ -365,6 +385,15 @@ const logoFailed = ref(false);
       order: -2;
       margin-right: auto;
       height: var(--ak-header-h);
+    }
+
+    &__nav-sep {
+      flex: none;
+      align-self: center;
+      width: 1px;
+      height: 16px;
+      margin: 0 6px;
+      background: var(--ak-chrome-line-strong);
     }
 
     &__tools {

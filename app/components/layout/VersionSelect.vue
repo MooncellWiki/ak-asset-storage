@@ -33,7 +33,7 @@ const model = defineModel<SelectValue | null>();
   @include mono;
 
   width: auto;
-  min-width: 300px;
+  min-width: 240px;
   max-width: 100%;
 
   @media (max-width: $bp-phone) {

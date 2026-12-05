@@ -7,18 +7,18 @@
           readonly
         />
       </AkField>
-      <AkField label="对比的上一版">
+      <AkField label="基准版本">
         <AkSelect v-model="prevId" :options="prevOptions" />
       </AkField>
       <div class="relaunch__tasks">
-        <AkField label="只跑这些任务">
-          <AkInput v-model="include" placeholder="CharSpine,EnemySpine" />
+        <AkField label="仅执行任务">
+          <AkInput v-model="include" placeholder="如 CharSpine,EnemySpine" />
         </AkField>
-        <AkField label="跳过这些任务">
-          <AkInput v-model="exclude" placeholder="Video,Audio" />
+        <AkField label="排除任务">
+          <AkInput v-model="exclude" placeholder="如 Video,Audio" />
         </AkField>
       </div>
-      <AkField label="令牌" required class="relaunch__last">
+      <AkField label="访问令牌" required class="relaunch__last">
         <AkInput v-model="token" type="password" autocomplete="off" />
       </AkField>
       <AkMessage v-if="error" variant="danger" class="relaunch__error">
@@ -111,17 +111,17 @@ async function submit() {
       headers: { "torappu-auth": token.value },
     });
     if (data) {
-      toast.success(`解包任务 ${data.container_name} 已启动`);
+      toast.success(`已启动解包任务 ${data.container_name}`);
       open.value = false;
     } else if (response.status === 401) {
-      error.value = "令牌不对";
+      error.value = "访问令牌无效";
     } else if (response.status === 400) {
-      error.value = "参数不对，检查版本与任务名";
+      error.value = "参数有误，请检查版本号与任务名";
     } else {
-      error.value = `没能启动解包（HTTP ${response.status}）`;
+      error.value = `启动解包失败（HTTP ${response.status}）`;
     }
   } catch {
-    error.value = "连不上服务";
+    error.value = "无法连接到服务，请稍后重试";
   } finally {
     submitting.value = false;
   }
