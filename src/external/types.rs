@@ -19,7 +19,7 @@ impl AssetEntry {
     pub(crate) fn from_metadata(
         target_path: &Path,
         base_path: &Path,
-        meta: Metadata,
+        meta: &Metadata,
     ) -> AppResult<Self> {
         let name = target_path
             .file_name()

@@ -38,6 +38,7 @@ tokio = { version = "1.54.0", features = [
   "macros",
   "time",
   "process",
+  "fs",
 ] }
 async-trait = "0.1.92"
 tracing = "0.1.44"
@@ -100,7 +101,7 @@ zip = { version = "9.0.5" }
 itertools = { version = "0.15.0" }
 walkdir = "2.5.0"
 regex = "1.13.1"
-libc = "0.2.191"
+rustix = { version = "1.1.5", features = [ "fs" ] }
 kube = { version = "4.2.0", default-features = false, features = [
   "client",
   "rustls-tls",
@@ -158,7 +159,7 @@ zip = { workspace = true }
 itertools = { workspace = true }
 walkdir = { workspace = true }
 regex = { workspace = true }
-libc = { workspace = true }
+rustix = { workspace = true }
 kube = { workspace = true }
 k8s-openapi = { workspace = true }
 subtle = { workspace = true }

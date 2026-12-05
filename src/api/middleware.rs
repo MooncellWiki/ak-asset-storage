@@ -6,11 +6,22 @@ use axum::{
     },
     routing::{MethodRouter, get_service},
 };
-use std::{io, path::PathBuf, time::Duration};
+use std::{
+    future::Future,
+    io,
+    path::{Path, PathBuf},
+    pin::Pin,
+    task::{Context, Poll},
+    time::Duration,
+};
+use tokio::io::{AsyncRead, AsyncSeek, ReadBuf};
 use tower::ServiceBuilder;
 use tower_http::{
     compression::{CompressionLayer, DefaultPredicate, Predicate},
-    services::{ServeDir, fs::Backend},
+    services::{
+        ServeDir,
+        fs::{Backend, File as FsFile},
+    },
     set_header::SetResponseHeaderLayer,
     timeout::RequestBodyTimeoutLayer,
 };
@@ -41,94 +52,112 @@ fn set_text_plain_charset<B>(response: &Response<B>) -> Option<HeaderValue> {
         .map(|_| HeaderValue::from_static("text/plain; charset=utf-8"))
 }
 
-pub fn serve_dir_with_charset(path: PathBuf) -> MethodRouter {
-    secure_serve_dir(path, false)
-}
-
-pub fn serve_gamedata_dir_with_charset(path: PathBuf) -> MethodRouter {
-    secure_serve_dir(path, true)
-}
-
-fn secure_serve_dir(path: PathBuf, allow_latest_alias: bool) -> MethodRouter {
+/// Serves `<asset_base_path>/<dir>` (`raw` or `gamedata`) as static files.
+/// Links written by the extractor are not followed, except a valid
+/// `gamedata/latest` alias (see [`SecureDir`]).
+pub fn serve_asset_dir(asset_base_path: PathBuf, dir: &'static str) -> MethodRouter {
     let header_layer = SetResponseHeaderLayer::overriding(CONTENT_TYPE, set_text_plain_charset);
-    let backend = if allow_latest_alias {
-        SecureBackend::with_latest_alias(path.clone())
-    } else {
-        SecureBackend::new(path.clone())
+    let backend = SecureBackend {
+        assets: SecureDir::with_latest_alias(asset_base_path, "gamedata/latest"),
+        dir,
     };
     get_service(
         ServiceBuilder::new()
             .layer(header_layer)
-            .service(ServeDir::with_backend(path, backend)),
+            // The backend resolves paths below the asset root itself.
+            .service(ServeDir::with_backend("", backend)),
     )
 }
 
+type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
 #[derive(Clone, Debug)]
 struct SecureBackend {
-    root: PathBuf,
-    directory: SecureDir,
+    assets: SecureDir,
+    dir: &'static str,
 }
 
 impl SecureBackend {
-    fn new(root: PathBuf) -> Self {
-        Self {
-            directory: SecureDir::new(&root),
-            root,
-        }
-    }
-
-    fn with_latest_alias(root: PathBuf) -> Self {
-        Self {
-            directory: SecureDir::with_latest_alias(&root, "latest"),
-            root,
-        }
-    }
-
-    fn relative_path<'a>(&self, path: &'a std::path::Path) -> io::Result<&'a std::path::Path> {
-        path.strip_prefix(&self.root).map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "static asset path is outside its configured root",
-            )
+    /// Runs `lookup` off the async workers: it walks the path one component
+    /// at a time, and the volume may be a network filesystem.
+    fn lookup<T: Send + 'static>(
+        &self,
+        path: &Path,
+        lookup: impl FnOnce(&SecureDir, &Path) -> io::Result<T> + Send + 'static,
+    ) -> BoxFuture<'static, io::Result<T>> {
+        let assets = self.assets.clone();
+        // `ServeDir::with_backend` prefixes requested paths with its `.` base.
+        let path = Path::new(self.dir).join(path.strip_prefix(".").unwrap_or(path));
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || lookup(&assets, &path))
+                .await
+                .map_err(io::Error::other)?
         })
     }
 }
 
 impl Backend for SecureBackend {
-    type File = tokio::fs::File;
+    type File = SecureFile;
     type Metadata = std::fs::Metadata;
-    type OpenFuture = std::future::Ready<io::Result<Self::File>>;
-    type MetadataFuture = std::future::Ready<io::Result<Self::Metadata>>;
+    type OpenFuture = BoxFuture<'static, io::Result<SecureFile>>;
+    type MetadataFuture = BoxFuture<'static, io::Result<std::fs::Metadata>>;
 
+    // Errors pass through: `ServeDir` answers refusals (`PermissionDenied`,
+    // `NotADirectory`, `InvalidInput`) and missing files with 404, and real
+    // I/O failures with 500.
     fn open(&self, path: PathBuf) -> Self::OpenFuture {
-        std::future::ready(
-            self.relative_path(&path)
-                .and_then(|relative| self.directory.open_file(relative))
-                .map(tokio::fs::File::from_std)
-                .map_err(|_| io::Error::from(io::ErrorKind::NotFound)),
-        )
+        self.lookup(&path, |assets, path| {
+            let file = assets.open_file(path)?;
+            Ok(SecureFile(tokio::fs::File::from_std(file)))
+        })
     }
 
     fn metadata(&self, path: PathBuf) -> Self::MetadataFuture {
-        std::future::ready(
-            self.relative_path(&path)
-                .and_then(|relative| self.directory.metadata(relative))
-                .map_err(|_| io::Error::from(io::ErrorKind::NotFound)),
-        )
+        self.lookup(&path, SecureDir::metadata)
+    }
+}
+
+/// A [`tokio::fs::File`] usable by `ServeDir`, whose own wrapper is private.
+#[derive(Debug)]
+struct SecureFile(tokio::fs::File);
+
+impl AsyncRead for SecureFile {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_read(cx, buf)
+    }
+}
+
+impl AsyncSeek for SecureFile {
+    fn start_seek(mut self: Pin<&mut Self>, position: io::SeekFrom) -> io::Result<()> {
+        Pin::new(&mut self.0).start_seek(position)
+    }
+
+    fn poll_complete(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<u64>> {
+        Pin::new(&mut self.0).poll_complete(cx)
+    }
+}
+
+impl FsFile for SecureFile {
+    type Metadata = std::fs::Metadata;
+    type MetadataFuture<'a> = BoxFuture<'a, io::Result<std::fs::Metadata>>;
+
+    fn metadata(&self) -> Self::MetadataFuture<'_> {
+        Box::pin(self.0.metadata())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        Uncompressed, apply_axum_middleware, serve_dir_with_charset,
-        serve_gamedata_dir_with_charset,
-    };
+    use super::{Uncompressed, apply_axum_middleware, serve_asset_dir};
     use axum::{
         Extension, Router,
         body::{Body, to_bytes},
         http::{
-            Request, StatusCode,
+            Request, Response, StatusCode,
             header::{
                 ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE,
                 RANGE,
@@ -136,6 +165,7 @@ mod tests {
         },
         routing::get,
     };
+    use std::{os::unix::fs::symlink, path::PathBuf};
     use tower::ServiceExt;
 
     #[tokio::test]
@@ -180,86 +210,84 @@ mod tests {
         assert_eq!(fetch("/text").await.headers()[CONTENT_ENCODING], "gzip");
     }
 
-    #[cfg(target_os = "linux")]
-    #[tokio::test]
-    async fn static_assets_reject_links_and_preserve_regular_ranges() {
-        let temp = tempfile::tempdir().unwrap();
-        let assets = temp.path().join("assets");
-        std::fs::create_dir_all(assets.join("ordinary")).unwrap();
-        std::fs::write(assets.join("ordinary/file.txt"), b"public bytes").unwrap();
-        std::os::unix::fs::symlink("/etc/passwd", assets.join("direct.txt")).unwrap();
-        std::os::unix::fs::symlink("/etc", assets.join("intermediate")).unwrap();
-        let router = Router::new().nest_service("/assets", serve_dir_with_charset(assets));
-
-        let response = router
+    async fn send(router: &Router, request: axum::http::request::Builder) -> Response<Body> {
+        router
             .clone()
-            .oneshot(
-                Request::get("/assets/ordinary/file.txt")
-                    .header(RANGE, "bytes=0-5")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
+            .oneshot(request.body(Body::empty()).unwrap())
             .await
+            .unwrap()
+    }
+
+    async fn body(response: Response<Body>) -> Vec<u8> {
+        to_bytes(response.into_body(), 1024).await.unwrap().to_vec()
+    }
+
+    #[tokio::test]
+    async fn static_assets_serve_regular_files_from_a_relative_root() {
+        // The documented dev configuration uses a relative asset_base_path.
+        let temp = tempfile::Builder::new()
+            .prefix(".test-assets-")
+            .tempdir_in(".")
             .unwrap();
+        let base = PathBuf::from(temp.path().file_name().unwrap());
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(base.join("raw/ordinary")).unwrap();
+        std::fs::write(base.join("raw/ordinary/file.txt"), b"public bytes").unwrap();
+        std::fs::write(outside.path().join("secret"), b"secret").unwrap();
+        symlink(outside.path().join("secret"), base.join("raw/direct.txt")).unwrap();
+        symlink(outside.path(), base.join("raw/intermediate")).unwrap();
+        let router = Router::new().nest_service("/assets", serve_asset_dir(base, "raw"));
+
+        let response = send(
+            &router,
+            Request::get("/assets/ordinary/file.txt").header(RANGE, "bytes=0-5"),
+        )
+        .await;
         assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
         assert_eq!(response.headers()[CONTENT_RANGE], "bytes 0-5/12");
         assert_eq!(
             response.headers()[CONTENT_TYPE],
             "text/plain; charset=utf-8"
         );
-        assert_eq!(
-            to_bytes(response.into_body(), 64).await.unwrap().as_ref(),
-            b"public"
-        );
+        assert_eq!(body(response).await, b"public");
 
-        for path in ["/assets/direct.txt", "/assets/intermediate/passwd"] {
-            let response = router
-                .clone()
-                .oneshot(Request::get(path).body(Body::empty()).unwrap())
-                .await
-                .unwrap();
+        let response = send(&router, Request::head("/assets/ordinary/file.txt")).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[CONTENT_LENGTH], "12");
+
+        let response = send(&router, Request::get("/assets/ordinary")).await;
+        assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
+
+        for path in [
+            "/assets/direct.txt",
+            "/assets/intermediate/secret",
+            "/assets/missing.txt",
+        ] {
+            let response = send(&router, Request::get(path)).await;
             assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
         }
     }
 
-    #[cfg(target_os = "linux")]
     #[tokio::test]
-    async fn static_gamedata_allows_only_the_validated_latest_alias() {
+    async fn static_gamedata_follows_only_a_valid_latest_alias() {
         let temp = tempfile::tempdir().unwrap();
-        let gamedata = temp.path().join("gamedata");
-        std::fs::create_dir_all(gamedata.join("v1/excel")).unwrap();
-        std::fs::write(gamedata.join("v1/excel/table.json"), b"{}").unwrap();
-        std::os::unix::fs::symlink("./v1", gamedata.join("latest")).unwrap();
-        let router = Router::new().nest_service(
-            "/gamedata",
-            serve_gamedata_dir_with_charset(gamedata.clone()),
-        );
+        let base = temp.path().join("assets");
+        let outside = temp.path().join("outside");
+        std::fs::create_dir_all(base.join("gamedata/v1/excel")).unwrap();
+        std::fs::create_dir_all(outside.join("excel")).unwrap();
+        std::fs::write(base.join("gamedata/v1/excel/table.json"), b"{}").unwrap();
+        std::fs::write(outside.join("excel/table.json"), b"secret").unwrap();
+        symlink("./v1", base.join("gamedata/latest")).unwrap();
+        let router =
+            Router::new().nest_service("/gamedata", serve_asset_dir(base.clone(), "gamedata"));
 
-        let response = router
-            .clone()
-            .oneshot(
-                Request::get("/gamedata/latest/excel/table.json")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
+        let response = send(&router, Request::get("/gamedata/latest/excel/table.json")).await;
         assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(
-            to_bytes(response.into_body(), 64).await.unwrap().as_ref(),
-            b"{}"
-        );
+        assert_eq!(body(response).await, b"{}");
 
-        std::fs::remove_file(gamedata.join("latest")).unwrap();
-        std::os::unix::fs::symlink("/etc", gamedata.join("latest")).unwrap();
-        let response = router
-            .oneshot(
-                Request::get("/gamedata/latest/passwd")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
+        std::fs::remove_file(base.join("gamedata/latest")).unwrap();
+        symlink(&outside, base.join("gamedata/latest")).unwrap();
+        let response = send(&router, Request::get("/gamedata/latest/excel/table.json")).await;
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
     }
 }

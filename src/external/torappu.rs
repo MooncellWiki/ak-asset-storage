@@ -67,12 +67,12 @@ impl TorappuClient {
                 AssetEntry::from_metadata(
                     &target_path.join(entry.name),
                     &self.asset_base_path,
-                    entry.metadata,
+                    &entry.metadata,
                 )
             })
             .collect::<AppResult<Vec<_>>>()?;
         children.sort_by(|left, right| left.name.cmp(&right.name));
-        let dir = AssetEntry::from_metadata(&target_path, &self.asset_base_path, metadata)?;
+        let dir = AssetEntry::from_metadata(&target_path, &self.asset_base_path, &metadata)?;
         Ok(AssetDirInfo { dir, children })
     }
 }
@@ -117,16 +117,17 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn list_asset_rejects_links_but_keeps_the_validated_latest_alias() {
         let root = tempdir();
         let assets = root.join("assets");
+        let outside = root.join("outside");
         std::fs::create_dir_all(assets.join("raw/ordinary")).unwrap();
         std::fs::write(assets.join("raw/ordinary/file.txt"), b"public").unwrap();
         std::fs::create_dir_all(assets.join("gamedata/v1/excel")).unwrap();
         std::fs::write(assets.join("gamedata/v1/excel/table.json"), b"{}").unwrap();
-        std::os::unix::fs::symlink("/etc", assets.join("raw/outside")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, assets.join("raw/outside")).unwrap();
         std::os::unix::fs::symlink("./v1", assets.join("gamedata/latest")).unwrap();
         let client = TorappuClient {
             asset_base_path: assets.clone(),
@@ -135,7 +136,10 @@ mod tests {
         let raw = client.list_asset("raw").expect("ordinary directory works");
         assert_eq!(raw.children.len(), 1);
         assert_eq!(raw.children[0].name, "ordinary");
-        assert!(client.list_asset("raw/outside").is_err());
+        for path in ["raw/outside", "raw/outside/nested"] {
+            let err = client.list_asset(path).unwrap_err();
+            assert!(matches!(err, AppError::InvalidInput(_)), "{path}: {err:?}");
+        }
 
         let latest = client
             .list_asset("gamedata/latest/excel")
@@ -150,9 +154,22 @@ mod tests {
             .expect("validated alias remains visible");
         assert!(alias.is_dir);
 
-        std::fs::remove_file(assets.join("gamedata/latest")).unwrap();
-        std::os::unix::fs::symlink("/etc", assets.join("gamedata/latest")).unwrap();
-        assert!(client.list_asset("gamedata/latest").is_err());
+        // A rejected or dangling alias hides only itself.
+        for target in [outside.as_path(), Path::new("./missing")] {
+            std::fs::remove_file(assets.join("gamedata/latest")).unwrap();
+            std::os::unix::fs::symlink(target, assets.join("gamedata/latest")).unwrap();
+            let err = client.list_asset("gamedata/latest").unwrap_err();
+            assert!(matches!(err, AppError::InvalidInput(_)), "{err:?}");
+            let gamedata = client
+                .list_asset("gamedata")
+                .expect("other versions stay listed");
+            let names = gamedata
+                .children
+                .iter()
+                .map(|entry| entry.name.as_str())
+                .collect::<Vec<_>>();
+            assert_eq!(names, ["v1"]);
+        }
         std::fs::remove_dir_all(&root).unwrap();
     }
 

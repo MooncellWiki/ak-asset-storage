@@ -249,7 +249,12 @@ fn read_matches(
     prefix: Option<&str>,
     limit: usize,
 ) -> AppResult<Vec<AssetEntry>> {
+    // One root descriptor for every match of this search.
     let assets = SecureDir::new(asset_root);
+    let assets = assets
+        .open()
+        .with_context(|| format!("failed to open asset root {}", asset_root.display()))
+        .map_err(AppError::Application)?;
     let mut kept = Vec::new();
     let mut line = Vec::new();
     loop {
@@ -282,7 +287,7 @@ fn read_matches(
         let entry = assets
             .metadata(relative)
             .map_err(AppError::from)
-            .and_then(|metadata| AssetEntry::from_metadata(path, asset_root, metadata));
+            .and_then(|metadata| AssetEntry::from_metadata(path, asset_root, &metadata));
         match entry {
             Ok(entry) => kept.push(entry),
             Err(err) => debug!(path = candidate, error = %err, "skipping unavailable asset"),

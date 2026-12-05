@@ -1,370 +1,503 @@
 //! Descriptor-relative access to the extractor-writable asset tree.
 //!
-//! Every untrusted component is opened relative to an already-open directory
-//! with `O_NOFOLLOW`. Replacing a checked path with a symlink therefore cannot
-//! redirect a later open outside the captured root.
+//! The configured root is trusted: an operator-chosen path or mount, which may
+//! itself be reached through symlinks. Everything below it is written by the
+//! extractor Job and is not. Each component below the root is opened from its
+//! parent directory's descriptor with `O_NOFOLLOW`, so a symlink, including
+//! one swapped in while a path is being walked, cannot redirect a read outside
+//! the root. Only regular files and directories are exposed; other entries are
+//! refused without being opened.
+//!
+//! The one link that may be followed is an optional alias such as
+//! `gamedata/latest`: a symlink naming one sibling directory, which is opened
+//! from the same parent descriptor the link was read from.
 
-#[cfg(target_os = "linux")]
-mod platform {
-    use crate::external::gamedata::latest_target_name;
-    use std::{
-        ffi::{CStr, CString, OsStr, OsString},
-        fs::{File, Metadata, OpenOptions},
-        io,
-        os::{
-            fd::{AsRawFd, FromRawFd, IntoRawFd, RawFd},
-            unix::{
-                ffi::{OsStrExt, OsStringExt},
-                fs::OpenOptionsExt,
-            },
-        },
-        path::{Component, Path, PathBuf},
-    };
+use crate::external::gamedata::latest_target_name;
+use rustix::{
+    fs::{AtFlags, Dir, FileType, Mode, OFlags},
+    io::Errno,
+};
+use std::{
+    ffi::{OsStr, OsString},
+    fs::{File, Metadata},
+    io,
+    os::{
+        fd::{AsFd, BorrowedFd, OwnedFd},
+        unix::ffi::{OsStrExt, OsStringExt},
+    },
+    path::{Component, Path, PathBuf},
+};
+use tracing::debug;
 
-    const DIRECTORY_FLAGS: libc::c_int =
-        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW;
-    const METADATA_FLAGS: libc::c_int = libc::O_PATH | libc::O_CLOEXEC | libc::O_NOFOLLOW;
-    const FILE_FLAGS: libc::c_int =
-        libc::O_RDONLY | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK;
+const DIRECTORY: OFlags = OFlags::RDONLY.union(OFlags::DIRECTORY);
 
-    #[derive(Clone, Debug)]
-    pub(crate) struct SecureDir {
-        root: PathBuf,
-        latest_alias: Option<PathBuf>,
+/// An asset tree below a trusted root. Every lookup reopens the root path,
+/// so a remounted volume is picked up without a restart.
+#[derive(Clone, Debug)]
+pub struct SecureDir {
+    root: PathBuf,
+    alias: Option<PathBuf>,
+}
+
+/// A listed regular file or directory. The validated alias carries its
+/// target directory's metadata.
+#[derive(Debug)]
+pub struct SecureEntry {
+    pub name: OsString,
+    pub metadata: Metadata,
+}
+
+/// A [`SecureDir`] whose root is open, for several lookups in one tree.
+#[derive(Debug)]
+pub struct OpenSecureDir<'a> {
+    root: OwnedFd,
+    alias: Option<&'a Path>,
+}
+
+/// Where a walk ends: at the root, or at a name inside an opened parent.
+enum Target {
+    Root(OwnedFd),
+    Child {
+        parent: OwnedFd,
+        name: OsString,
+        via_alias: bool,
+    },
+}
+
+impl SecureDir {
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self {
+            root: root.into(),
+            alias: None,
+        }
     }
 
-    #[derive(Debug)]
-    pub(crate) struct SecureEntry {
-        pub(crate) name: OsString,
-        pub(crate) metadata: Metadata,
+    /// Like [`new`](Self::new), but `alias` (relative to the root) is followed
+    /// when it is a symlink naming one sibling directory.
+    pub fn with_latest_alias(root: impl Into<PathBuf>, alias: impl Into<PathBuf>) -> Self {
+        Self {
+            root: root.into(),
+            alias: Some(alias.into()),
+        }
     }
 
-    impl SecureDir {
-        pub(crate) fn new(root: impl Into<PathBuf>) -> Self {
-            Self {
-                root: root.into(),
-                latest_alias: None,
-            }
+    pub fn open(&self) -> io::Result<OpenSecureDir<'_>> {
+        // The root is configuration, not extractor output: following links
+        // on the way to it is intended.
+        let root = rustix::fs::open(&self.root, DIRECTORY | OFlags::CLOEXEC, Mode::empty())?;
+        Ok(OpenSecureDir {
+            root,
+            alias: self.alias.as_deref(),
+        })
+    }
+
+    pub fn open_file(&self, path: &Path) -> io::Result<File> {
+        self.open()?.open_file(path)
+    }
+
+    pub fn metadata(&self, path: &Path) -> io::Result<Metadata> {
+        self.open()?.metadata(path)
+    }
+
+    pub fn read_dir(&self, path: &Path) -> io::Result<(Metadata, Vec<SecureEntry>)> {
+        self.open()?.read_dir(path)
+    }
+}
+
+impl OpenSecureDir<'_> {
+    /// Opens a regular file for reading.
+    pub fn open_file(&self, path: &Path) -> io::Result<File> {
+        let Target::Child {
+            parent,
+            name,
+            via_alias: false,
+        } = self.walk(&relative_components(path)?)?
+        else {
+            // The root and the alias's target are directories.
+            return Err(unsafe_file_type());
+        };
+        let stat = rustix::fs::statat(&parent, name.as_os_str(), AtFlags::SYMLINK_NOFOLLOW)?;
+        if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
+            return Err(unsafe_file_type());
         }
-
-        pub(crate) fn with_latest_alias(
-            root: impl Into<PathBuf>,
-            alias: impl Into<PathBuf>,
-        ) -> Self {
-            Self {
-                root: root.into(),
-                latest_alias: Some(alias.into()),
-            }
+        // `O_NONBLOCK` keeps a FIFO swapped in after the check from blocking.
+        let file = File::from(open_at(
+            parent.as_fd(),
+            &name,
+            OFlags::RDONLY | OFlags::NONBLOCK,
+        )?);
+        if !file.metadata()?.is_file() {
+            return Err(unsafe_file_type());
         }
+        Ok(file)
+    }
 
-        pub(crate) fn open_file(&self, path: &Path) -> io::Result<File> {
-            let root = self.open_root()?;
-            let path = self.resolve(&root, path)?;
-            let file = open_beneath(&root, &path, FILE_FLAGS)?;
-            if !file.metadata()?.is_file() {
-                return Err(unsafe_file_type());
-            }
-            Ok(file)
+    /// Metadata of a regular file or directory.
+    pub fn metadata(&self, path: &Path) -> io::Result<Metadata> {
+        match self.walk(&relative_components(path)?)? {
+            Target::Root(root) => File::from(root).metadata(),
+            Target::Child {
+                parent,
+                name,
+                via_alias,
+            } => child_metadata(parent.as_fd(), &name, via_alias),
         }
+    }
 
-        pub(crate) fn metadata(&self, path: &Path) -> io::Result<Metadata> {
-            let root = self.open_root()?;
-            let path = self.resolve(&root, path)?;
-            let metadata = open_beneath(&root, &path, METADATA_FLAGS)?.metadata()?;
-            if !metadata.is_file() && !metadata.is_dir() {
-                return Err(unsafe_file_type());
+    /// The directory's own metadata and its regular files and directories.
+    /// Links, special files, an invalid alias, and entries removed while
+    /// listing are left out instead of failing the whole listing.
+    pub fn read_dir(&self, path: &Path) -> io::Result<(Metadata, Vec<SecureEntry>)> {
+        let components = relative_components(path)?;
+        let directory = File::from(match self.walk(&components)? {
+            Target::Root(root) => root,
+            Target::Child { parent, name, .. } => open_at(parent.as_fd(), &name, DIRECTORY)?,
+        });
+        let metadata = directory.metadata()?;
+        let logical = components.iter().collect::<PathBuf>();
+
+        let mut entries = Vec::new();
+        for entry in Dir::read_from(&directory)? {
+            let entry = entry?;
+            let name = OsStr::from_bytes(entry.file_name().to_bytes());
+            if name == "." || name == ".." {
+                continue;
             }
-            Ok(metadata)
-        }
-
-        pub(crate) fn read_dir(&self, path: &Path) -> io::Result<(Metadata, Vec<SecureEntry>)> {
-            let root = self.open_root()?;
-            let logical_path = normalize_relative(path)?;
-            let resolved_path = self.resolve(&root, &logical_path)?;
-            let directory = open_beneath(&root, &resolved_path, DIRECTORY_FLAGS)?;
-            let metadata = directory.metadata()?;
-            let mut stream = DirectoryStream::new(directory)?;
-            let mut entries = Vec::new();
-
-            while let Some(name) = stream.next_name()? {
-                let entry = match open_one(stream.as_raw_fd(), &name, METADATA_FLAGS) {
-                    Ok(entry) => entry,
-                    Err(error)
-                        if matches!(
-                            error.kind(),
-                            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
-                        ) =>
-                    {
-                        continue;
-                    }
-                    Err(error) => return Err(error),
-                };
-                let entry_metadata = entry.metadata()?;
-                let logical_entry = logical_path.join(&name);
-                if entry_metadata.file_type().is_symlink()
-                    && self.latest_alias.as_deref() == Some(logical_entry.as_path())
+            let metadata =
+                self.resolve(directory.as_fd(), &logical, name)
+                    .and_then(|(target, via_alias)| {
+                        child_metadata(directory.as_fd(), &target, via_alias)
+                    });
+            match metadata {
+                Ok(metadata) => entries.push(SecureEntry {
+                    name: name.to_owned(),
+                    metadata,
+                }),
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+                    ) =>
                 {
-                    entries.push(SecureEntry {
-                        name,
-                        metadata: self.metadata(&logical_entry)?,
-                    });
-                    continue;
+                    debug!(entry = ?logical.join(name), error = %err, "skipping asset entry");
                 }
-                // `O_PATH | O_NOFOLLOW` opens a final symlink as the link
-                // itself. Keeping only regular files and directories rejects
-                // links, devices, sockets, and FIFOs without opening them.
-                if entry_metadata.is_file() || entry_metadata.is_dir() {
-                    entries.push(SecureEntry {
-                        name,
-                        metadata: entry_metadata,
-                    });
+                Err(err) => return Err(err),
+            }
+        }
+        Ok((metadata, entries))
+    }
+
+    fn walk(&self, components: &[&OsStr]) -> io::Result<Target> {
+        let mut directory = self.root.try_clone()?;
+        let Some((last, ancestors)) = components.split_last() else {
+            return Ok(Target::Root(directory));
+        };
+        let mut logical = PathBuf::new();
+        for component in ancestors {
+            let (name, _) = self.resolve(directory.as_fd(), &logical, component)?;
+            directory = open_at(directory.as_fd(), &name, DIRECTORY)?;
+            logical.push(component);
+        }
+        let (name, via_alias) = self.resolve(directory.as_fd(), &logical, last)?;
+        Ok(Target::Child {
+            parent: directory,
+            name,
+            via_alias,
+        })
+    }
+
+    /// The name to open for `name` inside `parent` (whose path below the root
+    /// is `parent_path`), and whether it was reached through the alias.
+    fn resolve(
+        &self,
+        parent: BorrowedFd<'_>,
+        parent_path: &Path,
+        name: &OsStr,
+    ) -> io::Result<(OsString, bool)> {
+        let is_alias = self.alias.is_some_and(|alias| {
+            alias.parent() == Some(parent_path) && alias.file_name() == Some(name)
+        });
+        if is_alias {
+            match rustix::fs::readlinkat(parent, name, Vec::new()) {
+                Ok(target) => {
+                    let target = PathBuf::from(OsString::from_vec(target.into_bytes()));
+                    let target = latest_target_name(&target).ok_or_else(unsafe_alias)?;
+                    return Ok((target.into(), true));
                 }
-            }
-
-            Ok((metadata, entries))
-        }
-
-        fn open_root(&self) -> io::Result<File> {
-            OpenOptions::new()
-                .read(true)
-                .custom_flags(libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW)
-                .open(&self.root)
-        }
-
-        fn resolve(&self, root: &File, path: &Path) -> io::Result<PathBuf> {
-            let path = normalize_relative(path)?;
-            let Some(alias) = &self.latest_alias else {
-                return Ok(path);
-            };
-            if !path.starts_with(alias) {
-                return Ok(path);
-            }
-
-            let alias_name = alias.file_name().ok_or_else(invalid_relative_path)?;
-            let alias_parent = alias.parent().unwrap_or_else(|| Path::new(""));
-            let parent = open_beneath(root, alias_parent, DIRECTORY_FLAGS)?;
-            let target = read_link_at(&parent, alias_name)?;
-            let target_name = latest_target_name(&target).ok_or_else(unsafe_alias)?;
-            let suffix = path
-                .strip_prefix(alias)
-                .map_err(|_| invalid_relative_path())?;
-            Ok(alias_parent.join(target_name).join(suffix))
-        }
-    }
-
-    fn normalize_relative(path: &Path) -> io::Result<PathBuf> {
-        let mut normalized = PathBuf::new();
-        for component in path.components() {
-            match component {
-                Component::Normal(component) => normalized.push(component),
-                Component::CurDir => {}
-                Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                    return Err(invalid_relative_path());
-                }
+                // Not a symlink: an ordinary entry under the usual rules.
+                Err(Errno::INVAL) => {}
+                Err(err) => return Err(err.into()),
             }
         }
-        Ok(normalized)
-    }
-
-    fn open_beneath(root: &File, path: &Path, final_flags: libc::c_int) -> io::Result<File> {
-        let path = normalize_relative(path)?;
-        let components = path
-            .components()
-            .filter_map(|component| match component {
-                Component::Normal(component) => Some(component),
-                Component::CurDir => None,
-                Component::ParentDir | Component::RootDir | Component::Prefix(_) => None,
-            })
-            .collect::<Vec<_>>();
-        if components.is_empty() {
-            return root.try_clone();
-        }
-
-        let mut parent = root.try_clone()?;
-        for (index, component) in components.iter().enumerate() {
-            let last = index + 1 == components.len();
-            let opened = open_one(
-                parent.as_raw_fd(),
-                component,
-                if last { final_flags } else { DIRECTORY_FLAGS },
-            )?;
-            if last {
-                return Ok(opened);
-            }
-            parent = opened;
-        }
-        unreachable!("non-empty component list always returns its last entry")
-    }
-
-    fn open_one(dir: RawFd, name: &OsStr, flags: libc::c_int) -> io::Result<File> {
-        let name = CString::new(name.as_bytes()).map_err(|_| invalid_relative_path())?;
-        // SAFETY: `dir` is an open directory descriptor, `name` is NUL
-        // terminated, and no creation flag requiring a mode is supplied.
-        let descriptor = unsafe { libc::openat(dir, name.as_ptr(), flags) };
-        if descriptor < 0 {
-            Err(io::Error::last_os_error())
-        } else {
-            // SAFETY: a successful `openat` returns a new owned descriptor.
-            Ok(unsafe { File::from_raw_fd(descriptor) })
-        }
-    }
-
-    fn read_link_at(dir: &File, name: &OsStr) -> io::Result<PathBuf> {
-        let name = CString::new(name.as_bytes()).map_err(|_| invalid_relative_path())?;
-        let mut buffer = vec![0_u8; 256];
-        loop {
-            // SAFETY: both buffers are valid for the supplied lengths;
-            // `readlinkat` writes bytes without a trailing NUL.
-            let length = unsafe {
-                libc::readlinkat(
-                    dir.as_raw_fd(),
-                    name.as_ptr(),
-                    buffer.as_mut_ptr().cast(),
-                    buffer.len(),
-                )
-            };
-            if length < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            let length = usize::try_from(length).map_err(|_| unsafe_alias())?;
-            if length < buffer.len() {
-                buffer.truncate(length);
-                return Ok(PathBuf::from(OsString::from_vec(buffer)));
-            }
-            buffer.resize(buffer.len() * 2, 0);
-        }
-    }
-
-    struct DirectoryStream(*mut libc::DIR);
-
-    impl DirectoryStream {
-        fn new(directory: File) -> io::Result<Self> {
-            let descriptor = directory.into_raw_fd();
-            // SAFETY: `descriptor` owns an open directory and is transferred
-            // to the returned DIR stream on success.
-            let stream = unsafe { libc::fdopendir(descriptor) };
-            if stream.is_null() {
-                let error = io::Error::last_os_error();
-                // SAFETY: `fdopendir` leaves the descriptor open on failure.
-                unsafe { libc::close(descriptor) };
-                Err(error)
-            } else {
-                Ok(Self(stream))
-            }
-        }
-
-        fn next_name(&mut self) -> io::Result<Option<OsString>> {
-            loop {
-                // SAFETY: the stream is valid until `Drop`; clearing errno
-                // distinguishes end-of-directory from a read error.
-                unsafe { *libc::__errno_location() = 0 };
-                // SAFETY: this method has exclusive access to the DIR stream.
-                let entry = unsafe { libc::readdir(self.0) };
-                if entry.is_null() {
-                    // SAFETY: errno is thread-local and was cleared directly
-                    // before this `readdir` call.
-                    let errno = unsafe { *libc::__errno_location() };
-                    return if errno == 0 {
-                        Ok(None)
-                    } else {
-                        Err(io::Error::from_raw_os_error(errno))
-                    };
-                }
-                // SAFETY: `readdir` returned a valid dirent whose `d_name` is
-                // NUL-terminated for the lifetime of the next stream call.
-                let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) }.to_bytes();
-                if name != b"." && name != b".." {
-                    return Ok(Some(OsString::from_vec(name.to_vec())));
-                }
-            }
-        }
-    }
-
-    impl AsRawFd for DirectoryStream {
-        fn as_raw_fd(&self) -> RawFd {
-            // SAFETY: the DIR stream is valid until `Drop`.
-            unsafe { libc::dirfd(self.0) }
-        }
-    }
-
-    impl Drop for DirectoryStream {
-        fn drop(&mut self) {
-            // SAFETY: this is the sole owner of the DIR stream.
-            unsafe { libc::closedir(self.0) };
-        }
-    }
-
-    fn invalid_relative_path() -> io::Error {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "asset path must remain relative to its root",
-        )
-    }
-
-    fn unsafe_alias() -> io::Error {
-        io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "latest alias must name one sibling version directory",
-        )
-    }
-
-    fn unsafe_file_type() -> io::Error {
-        io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "asset path must be a regular file or directory without symbolic links",
-        )
+        Ok((name.to_owned(), false))
     }
 }
 
-#[cfg(not(target_os = "linux"))]
-mod platform {
+fn child_metadata(parent: BorrowedFd<'_>, name: &OsStr, via_alias: bool) -> io::Result<Metadata> {
+    // Linux opens an `O_PATH` descriptor inertly, even for a FIFO or device.
+    #[cfg(target_os = "linux")]
+    let flags = OFlags::PATH;
+    // Elsewhere opening is not inert: check the type first, and keep
+    // `O_NONBLOCK` so a FIFO swapped in after the check cannot block.
+    #[cfg(not(target_os = "linux"))]
+    let flags = {
+        let stat = rustix::fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)?;
+        if !matches!(
+            FileType::from_raw_mode(stat.st_mode),
+            FileType::RegularFile | FileType::Directory
+        ) {
+            return Err(unsafe_file_type());
+        }
+        OFlags::RDONLY | OFlags::NONBLOCK
+    };
+    // `std` metadata (rather than a raw `stat`) keeps the creation time.
+    let metadata = File::from(open_at(parent, name, flags)?).metadata()?;
+    if via_alias && !metadata.is_dir() {
+        return Err(unsafe_alias());
+    }
+    if !metadata.is_file() && !metadata.is_dir() {
+        return Err(unsafe_file_type());
+    }
+    Ok(metadata)
+}
+
+/// Opens one name inside `directory` without following a symlink.
+fn open_at(directory: BorrowedFd<'_>, name: &OsStr, flags: OFlags) -> io::Result<OwnedFd> {
+    rustix::fs::openat(
+        directory,
+        name,
+        flags | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|err| {
+        // Linux refuses a symlink opened with `O_DIRECTORY` as `ENOTDIR`;
+        // other opens (and other systems) report `ELOOP`, which has no
+        // stable `ErrorKind` and would otherwise surface as a server error.
+        if err == Errno::LOOP {
+            unsafe_file_type()
+        } else {
+            err.into()
+        }
+    })
+}
+
+fn relative_components(path: &Path) -> io::Result<Vec<&OsStr>> {
+    path.components()
+        .filter_map(|component| match component {
+            Component::Normal(name) => Some(Ok(name)),
+            Component::CurDir => None,
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                Some(Err(invalid_relative_path()))
+            }
+        })
+        .collect()
+}
+
+fn invalid_relative_path() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "asset path must stay relative to its root",
+    )
+}
+
+fn unsafe_alias() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "latest alias must name one sibling version directory",
+    )
+}
+
+fn unsafe_file_type() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "asset path must be a regular file or directory without symbolic links",
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{OFlags, SecureDir, open_at};
     use std::{
-        ffi::OsString,
-        fs::{File, Metadata},
-        io,
-        path::{Path, PathBuf},
+        io::{ErrorKind, Read},
+        os::{fd::AsFd, unix::fs::symlink},
+        path::Path,
+        process::Command,
     };
 
-    #[derive(Clone, Debug)]
-    pub(crate) struct SecureDir;
-
-    #[derive(Debug)]
-    pub(crate) struct SecureEntry {
-        pub(crate) name: OsString,
-        pub(crate) metadata: Metadata,
+    struct Fixture {
+        _temp: tempfile::TempDir,
+        assets: std::path::PathBuf,
+        outside: std::path::PathBuf,
     }
 
-    impl SecureDir {
-        pub(crate) fn new(_root: impl Into<PathBuf>) -> Self {
-            Self
+    impl Fixture {
+        fn new() -> Self {
+            let temp = tempfile::tempdir().unwrap();
+            let assets = temp.path().join("assets");
+            let outside = temp.path().join("outside");
+            for dir in ["raw/ordinary", "gamedata/v1/excel"] {
+                std::fs::create_dir_all(assets.join(dir)).unwrap();
+            }
+            std::fs::create_dir_all(&outside).unwrap();
+            std::fs::write(assets.join("raw/ordinary/file.txt"), b"public").unwrap();
+            std::fs::write(assets.join("gamedata/v1/excel/table.json"), b"{}").unwrap();
+            std::fs::write(outside.join("secret"), b"secret").unwrap();
+            Self {
+                _temp: temp,
+                assets,
+                outside,
+            }
         }
 
-        pub(crate) fn with_latest_alias(
-            _root: impl Into<PathBuf>,
-            _alias: impl Into<PathBuf>,
-        ) -> Self {
-            Self
+        fn link(&self, target: impl AsRef<Path>, path: &str) {
+            let path = self.assets.join(path);
+            let _ = std::fs::remove_file(&path);
+            symlink(target, path).unwrap();
         }
 
-        pub(crate) fn open_file(&self, _path: &Path) -> io::Result<File> {
-            Err(unsupported())
+        fn dir(&self) -> SecureDir {
+            SecureDir::with_latest_alias(&self.assets, "gamedata/latest")
         }
 
-        pub(crate) fn metadata(&self, _path: &Path) -> io::Result<Metadata> {
-            Err(unsupported())
-        }
-
-        pub(crate) fn read_dir(&self, _path: &Path) -> io::Result<(Metadata, Vec<SecureEntry>)> {
-            Err(unsupported())
+        fn names(&self, path: &str) -> Vec<String> {
+            let (_, entries) = self.dir().read_dir(Path::new(path)).unwrap();
+            let mut names = entries
+                .into_iter()
+                .map(|entry| entry.name.into_string().unwrap())
+                .collect::<Vec<_>>();
+            names.sort();
+            names
         }
     }
 
-    fn unsupported() -> io::Error {
-        io::Error::new(
-            io::ErrorKind::Unsupported,
-            "secure asset access requires Linux descriptor-relative filesystem APIs",
-        )
+    fn assert_refused<T: std::fmt::Debug>(result: std::io::Result<T>) {
+        let err = result.unwrap_err();
+        assert!(
+            matches!(
+                err.kind(),
+                ErrorKind::PermissionDenied | ErrorKind::NotADirectory | ErrorKind::NotFound
+            ),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn regular_entries_are_served_and_links_are_refused() {
+        let fixture = Fixture::new();
+        fixture.link(fixture.outside.join("secret"), "raw/direct.txt");
+        fixture.link(&fixture.outside, "raw/intermediate");
+        // Links that stay inside the tree are refused as well.
+        fixture.link("ordinary/file.txt", "raw/inner.txt");
+        let dir = fixture.dir();
+
+        let mut content = String::new();
+        dir.open_file(Path::new("raw/ordinary/file.txt"))
+            .unwrap()
+            .read_to_string(&mut content)
+            .unwrap();
+        assert_eq!(content, "public");
+        assert!(dir.metadata(Path::new("raw/ordinary")).unwrap().is_dir());
+        assert!(dir.metadata(Path::new("")).unwrap().is_dir());
+
+        for path in ["raw/direct.txt", "raw/inner.txt", "raw/intermediate/secret"] {
+            assert_refused(dir.open_file(Path::new(path)));
+            assert_refused(dir.metadata(Path::new(path)));
+        }
+        assert_refused(dir.read_dir(Path::new("raw/intermediate")));
+        assert_eq!(fixture.names("raw"), ["ordinary"]);
+
+        for path in ["../outside/secret", "/etc/passwd", "raw/../../outside"] {
+            let err = dir.metadata(Path::new(path)).unwrap_err();
+            assert_eq!(err.kind(), ErrorKind::InvalidInput, "{path}");
+        }
+    }
+
+    #[test]
+    fn refused_symlinks_report_permission_denied() {
+        let fixture = Fixture::new();
+        fixture.link("ordinary/file.txt", "raw/inner.txt");
+        let raw = std::fs::File::open(fixture.assets.join("raw")).unwrap();
+
+        // A plain `O_NOFOLLOW` open fails with ELOOP, which must not surface
+        // as an unclassified (500) error.
+        let err = open_at(raw.as_fd(), "inner.txt".as_ref(), OFlags::RDONLY).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn special_files_are_refused_without_blocking() {
+        let fixture = Fixture::new();
+        let status = Command::new("mkfifo")
+            .arg(fixture.assets.join("raw/pipe"))
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let dir = fixture.dir();
+
+        assert_refused(dir.open_file(Path::new("raw/pipe")));
+        assert_refused(dir.metadata(Path::new("raw/pipe")));
+        assert_eq!(fixture.names("raw"), ["ordinary"]);
+    }
+
+    #[test]
+    fn the_trusted_root_may_be_reached_through_a_link() {
+        let fixture = Fixture::new();
+        let root = fixture.outside.join("assets-link");
+        symlink(&fixture.assets, &root).unwrap();
+
+        let (_, entries) = SecureDir::new(root).read_dir(Path::new("raw")).unwrap();
+        assert_eq!(entries.len(), 1);
+    }
+
+    #[test]
+    fn latest_alias_follows_one_sibling_directory() {
+        let fixture = Fixture::new();
+        fixture.link("./v1", "gamedata/latest");
+        let dir = fixture.dir();
+
+        assert!(dir.metadata(Path::new("gamedata/latest")).unwrap().is_dir());
+        dir.open_file(Path::new("gamedata/latest/excel/table.json"))
+            .unwrap();
+        assert_eq!(fixture.names("gamedata/latest/excel"), ["table.json"]);
+        assert_eq!(fixture.names("gamedata"), ["latest", "v1"]);
+        assert_refused(dir.open_file(Path::new("gamedata/latest")));
+
+        // Only the configured alias is followed.
+        fixture.link("./v1", "gamedata/other");
+        assert_refused(dir.metadata(Path::new("gamedata/other/excel")));
+        assert_refused(SecureDir::new(&fixture.assets).metadata(Path::new("gamedata/latest")));
+    }
+
+    #[test]
+    fn invalid_latest_alias_is_refused_without_breaking_the_listing() {
+        let fixture = Fixture::new();
+        std::fs::write(fixture.assets.join("gamedata/plain"), b"file").unwrap();
+        fixture.link("./v1", "gamedata/linked");
+        let outside = fixture.outside.to_str().unwrap().to_owned();
+
+        for target in [
+            outside.as_str(),
+            "./missing",
+            "./plain",
+            "./linked",
+            "../raw",
+        ] {
+            fixture.link(target, "gamedata/latest");
+            let dir = fixture.dir();
+            assert_refused(dir.read_dir(Path::new("gamedata/latest")));
+            assert_refused(dir.metadata(Path::new("gamedata/latest")));
+            assert_refused(dir.open_file(Path::new("gamedata/latest/excel/table.json")));
+            assert_eq!(fixture.names("gamedata"), ["plain", "v1"], "{target}");
+        }
+    }
+
+    #[test]
+    fn a_real_latest_directory_is_an_ordinary_entry() {
+        let fixture = Fixture::new();
+        std::fs::create_dir(fixture.assets.join("gamedata/latest")).unwrap();
+        std::fs::write(fixture.assets.join("gamedata/latest/table.json"), b"{}").unwrap();
+
+        assert_eq!(fixture.names("gamedata/latest"), ["table.json"]);
+        assert_eq!(fixture.names("gamedata"), ["latest", "v1"]);
     }
 }
-
-pub(crate) use platform::{SecureDir, SecureEntry};
