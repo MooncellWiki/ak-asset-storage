@@ -12,42 +12,44 @@
     <PageTool icon="link" @click="copyLink">复制链接</PageTool>
   </PageHeader>
 
-  <AsToolbar>
-    <VersionSelect
-      v-model="leftId"
-      :options="options"
-      placeholder="基准版本"
-      label="基准版本"
-    />
-    <button
-      type="button"
-      class="ak-btn ak-btn--icon ak-btn--sm"
-      title="交换"
-      aria-label="交换两边"
-      @click="swap"
-    >
-      <AsIcon name="swap" :size="16" />
-    </button>
-    <VersionSelect
-      v-model="rightId"
-      :options="options"
-      placeholder="对比版本"
-      label="对比版本"
-    />
-    <span class="diff-sep"></span>
-    <KindToggles
-      v-model="kinds"
-      :counts="loadState === 'ready' ? counts : undefined"
-      show-moves
-    />
-    <template #end>
+  <AsToolbar class="diff-toolbar">
+    <div class="diff-versions">
+      <VersionSelect
+        v-model="leftId"
+        :options="options"
+        placeholder="基准版本"
+        label="基准版本"
+      />
+      <button
+        type="button"
+        class="ak-btn ak-btn--icon ak-btn--sm"
+        title="交换基准与对比版本"
+        aria-label="交换两边"
+        @click="swap"
+      >
+        <AsIcon name="swap" :size="16" />
+      </button>
+      <VersionSelect
+        v-model="rightId"
+        :options="options"
+        placeholder="对比版本"
+        label="对比版本"
+      />
+    </div>
+    <div class="diff-filters">
+      <KindToggles
+        v-model="kinds"
+        :counts="loadState === 'ready' ? counts : undefined"
+        show-moves
+      />
       <AkSearch
         v-model="keyword"
+        class="diff-search"
         size="sm"
         placeholder="筛选路径"
         label="筛选路径"
       />
-    </template>
+    </div>
   </AsToolbar>
 
   <AkMessage
@@ -57,10 +59,10 @@
     show-icon
   >
     {{ unfinished.join("、") }}
-    还没下载完，这里只有已入库的部分，新增、移动和删除可能与下载完成后不同。
+    仍在下载中，当前仅展示已入库的部分，完整变更请待下载完成后查看。
   </AkMessage>
 
-  <AkEmpty v-if="state === 'error'" code="503" title="暂时拿不到版本列表">
+  <AkEmpty v-if="state === 'error'" code="503" title="无法加载版本列表">
     <template #extra>
       <button type="button" class="ak-btn ak-btn--sm" @click="reload">
         <AsIcon name="refresh" :size="16" />重试
@@ -70,13 +72,17 @@
   <AkEmpty
     v-else-if="state === 'ready' && !pair.valid"
     icon="info"
-    title="选两个版本来比较"
+    title="请选择两个版本进行对比"
   />
-  <AkEmpty v-else-if="sameVersion" icon="info" title="两边是同一个版本" />
+  <AkEmpty
+    v-else-if="sameVersion"
+    icon="info"
+    title="所选两个版本相同，请切换其中一个"
+  />
   <AkEmpty
     v-else-if="loadState === 'error'"
     icon="warn"
-    title="没拿到 bundle 列表"
+    title="无法加载资源包列表"
   >
     <template #extra>
       <button type="button" class="ak-btn ak-btn--sm" @click="loadLists">
@@ -87,7 +93,7 @@
   <AkEmpty
     v-else-if="loadState === 'ready' && noChanges && !kinds.same"
     icon="check"
-    title="两版之间没有变更"
+    title="这两个版本之间没有资源包变更"
   />
 
   <SplitView v-else side-label="目录" narrow>
@@ -123,7 +129,7 @@
       <AkEmpty
         v-else-if="rows.length === 0"
         icon="search"
-        title="没有符合筛选的变更"
+        title="没有符合条件的变更"
       >
         <template #extra>
           <button type="button" class="ak-btn ak-btn--sm" @click="resetFilters">
@@ -423,15 +429,38 @@ function copyLink() {
 </script>
 
 <style scoped lang="scss">
+@use "~/styles/shared" as *;
+
 .diff-unfinished {
   margin-bottom: var(--ak-space-4);
 }
 
-.diff-sep {
-  width: 1px;
-  height: 24px;
-  margin: 0 var(--ak-space-1);
-  background: var(--ak-border);
+.diff-versions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ak-space-2);
+  max-width: 100%;
+}
+
+.diff-filters {
+  flex: 1 1 44rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ak-space-2) var(--ak-space-3);
+  min-width: 0;
+}
+
+.diff-search {
+  width: min(100%, 240px);
+  margin-left: auto;
+
+  @media (max-width: $bp-phone) {
+    width: 100%;
+    margin-left: 0;
+  }
 }
 
 .diff-dim {

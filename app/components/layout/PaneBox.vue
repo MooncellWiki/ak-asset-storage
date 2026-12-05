@@ -1,6 +1,10 @@
 <template>
   <component :is="tag ?? 'section'" class="pane" :aria-label="label">
-    <div v-if="$slots.head || $slots['head-end']" class="pane__head">
+    <div
+      v-if="$slots.head || $slots['head-end']"
+      class="pane__head"
+      :class="{ 'pane__head--nowrap': headNowrap }"
+    >
       <slot name="head" />
       <div v-if="$slots['head-end']" class="pane__head-end">
         <slot name="head-end" />
@@ -16,7 +20,11 @@
  * A bordered surface (the mockups' `.as-pane`): optional head bar, flush
  * content, optional foot bar. `head-end` sits at the right end of the head.
  */
-defineProps<{ label?: string; tag?: "section" | "aside" }>();
+defineProps<{
+  label?: string;
+  tag?: "section" | "aside";
+  headNowrap?: boolean;
+}>();
 defineSlots<{
   default?: () => unknown;
   head?: () => unknown;
@@ -55,6 +63,16 @@ defineSlots<{
 
   &__head {
     border-bottom: 1px solid var(--ak-border);
+
+    &--nowrap {
+      flex-wrap: nowrap;
+      align-items: flex-start;
+
+      .pane__head-end {
+        flex: none;
+        flex-wrap: nowrap;
+      }
+    }
 
     :slotted(:where(.ak-search)) {
       width: min(100%, 240px);

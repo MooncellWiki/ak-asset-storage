@@ -1,13 +1,5 @@
 <template>
-  <PageHeader title="版本" en="Versions">
-    <PageTool
-      v-if="latest && previous(latest)"
-      icon="diff"
-      :to="diffLink(previous(latest), latest)"
-    >
-      对比最近两版
-    </PageTool>
-  </PageHeader>
+  <PageHeader title="版本" en="Versions" />
 
   <LatestVersion
     v-if="latest"
@@ -15,17 +7,20 @@
     :has-gamedata="gamedata.has(latest.resVersion)"
   />
 
-  <PaneBox label="全部版本">
+  <PaneBox label="历史版本">
     <template #head>
       <AkSearch
         v-model="keyword"
         size="sm"
-        placeholder="筛选版本"
+        placeholder="筛选客户端或资源版本号"
         label="筛选版本"
       />
+      <span v-if="state === 'ready'" class="versions__count">
+        共 {{ formatCount(filtered.length) }} 个版本
+      </span>
     </template>
     <template #head-end>
-      <div class="ak-seg" role="group" aria-label="显示">
+      <div class="ak-seg" role="group" aria-label="显示范围">
         <button
           type="button"
           :aria-pressed="!onlyManifest"
@@ -38,12 +33,12 @@
           :aria-pressed="onlyManifest"
           @click="onlyManifest = true"
         >
-          有清单
+          已有清单
         </button>
       </div>
     </template>
 
-    <AkEmpty v-if="state === 'error'" code="503" title="暂时拿不到版本列表">
+    <AkEmpty v-if="state === 'error'" code="503" title="无法加载版本列表">
       <template #extra>
         <button type="button" class="ak-btn ak-btn--sm" @click="reload">
           <AsIcon name="refresh" :size="16" />重试
@@ -53,7 +48,7 @@
     <AkEmpty
       v-else-if="state === 'ready' && filtered.length === 0"
       icon="search"
-      :title="keyword ? `没有匹配「${keyword}」的版本` : '没有版本'"
+      :title="keyword ? `未找到匹配「${keyword}」的版本` : '暂无版本记录'"
     >
       <template v-if="keyword" #extra>
         <button type="button" class="ak-btn ak-btn--sm" @click="keyword = ''">
@@ -66,15 +61,15 @@
         <thead>
           <tr>
             <th>资源版本</th>
-            <th>时间</th>
-            <th>状态</th>
-            <th><span class="ak-sr-only">操作</span></th>
+            <th class="versions__col-time">发布时间</th>
+            <th class="versions__col-status">状态</th>
+            <th class="versions__col-actions">操作</th>
           </tr>
         </thead>
         <tbody v-if="state === 'loading'">
           <tr v-for="i in 6" :key="i">
             <td><AkSkeleton text :width="220" /></td>
-            <td><AkSkeleton text :width="80" /></td>
+            <td><AkSkeleton text :width="96" /></td>
             <td><AkSkeleton text :width="56" /></td>
             <td></td>
           </tr>
@@ -96,9 +91,17 @@
             </td>
             <td class="versions__time">{{ formatResTime(v.resVersion) }}</td>
             <td>
-              <AkTag size="sm" :variant="versionStatus(v).variant">{{
+              <AkTag
+                v-if="versionStatus(v).pending"
+                size="sm"
+                :variant="versionStatus(v).variant"
+                dot
+              >
+                {{ versionStatus(v).label }}
+              </AkTag>
+              <span v-else class="versions__ready">{{
                 versionStatus(v).label
-              }}</AkTag>
+              }}</span>
             </td>
             <td class="versions__num">
               <span class="versions__actions">
@@ -162,7 +165,6 @@ import {
 import AsIcon from "~/components/AsIcon.vue";
 import PaneBox from "~/components/layout/PaneBox.vue";
 import PageHeader from "~/components/PageHeader.vue";
-import PageTool from "~/components/PageTool.vue";
 import LatestVersion from "~/components/versions/LatestVersion.vue";
 import type { Version } from "~/common/versions";
 
@@ -227,17 +229,17 @@ function actions(v: Version) {
   return [
     {
       icon: "diff" as const,
-      label: prev ? "对比上一版" : "没有上一版",
+      label: prev ? "对比上一版" : "暂无上一版",
       to: prev && diffLink(prev, v),
     },
     {
       icon: "bundle" as const,
-      label: hasManifest(v) ? "清单" : "没有导入清单",
+      label: hasManifest(v) ? "查看资源清单" : "暂无资源清单",
       to: hasManifest(v) ? manifestLink(v) : undefined,
     },
     {
       icon: "json" as const,
-      label: gamedata.value.has(v.resVersion) ? "数据表" : "没有数据表",
+      label: gamedata.value.has(v.resVersion) ? "查看数据表" : "暂无数据表",
       to: gamedata.value.has(v.resVersion) ? gamedataLink(v) : undefined,
     },
   ];
@@ -249,6 +251,25 @@ function actions(v: Version) {
 
 .versions {
   overflow-x: auto;
+
+  &__count {
+    font-size: var(--ak-fs-sm);
+    font-variant-numeric: tabular-nums;
+    color: var(--ak-fg-muted);
+  }
+
+  &__col-time {
+    width: 11rem;
+  }
+
+  &__col-status {
+    width: 8rem;
+  }
+
+  &__col-actions {
+    width: 8rem;
+    text-align: right;
+  }
 
   &__group {
     @include group-row;
@@ -277,6 +298,14 @@ function actions(v: Version) {
   }
 
   &__time {
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+    color: var(--ak-fg-secondary);
+  }
+
+  &__ready {
+    font-size: var(--ak-fs-xs);
+    color: var(--ak-fg-muted);
     white-space: nowrap;
   }
 

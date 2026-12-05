@@ -18,7 +18,7 @@
           ref="input"
           v-model="query"
           type="search"
-          placeholder="搜索文件、清单资源、bundle 路径或 SHA-256"
+          placeholder="搜索文件、清单资源、资源包路径或 SHA-256"
           aria-label="搜索"
           autocomplete="off"
           spellcheck="false"
@@ -138,11 +138,11 @@
         {{ notice }}
       </div>
       <div v-if="!query.trim()" class="ak-palette__empty">
-        <p class="ak-palette__empty-title">搜索文件、清单资源与 bundle</p>
+        <p class="ak-palette__empty-title">快速查找文件与资源</p>
         <p class="ak-palette__empty-desc">
-          按名字或路径的一段来找；整串 SHA-256 按哈希找 bundle。随时按
-          <kbd class="ak-kbd">{{ isMac ? "⌘K" : "Ctrl K" }}</kbd
-          >或<kbd class="ak-kbd">/</kbd>打开。
+          输入文件名或路径关键词，或粘贴完整 SHA-256 查找资源包。按
+          <kbd class="ak-kbd">{{ isMac ? "⌘K" : "Ctrl K" }}</kbd> 或
+          <kbd class="ak-kbd">/</kbd> 随时打开。
         </p>
         <div class="ak-palette__shortcuts">
           <RouterLink
@@ -160,7 +160,7 @@
         v-else-if="!pending && !flat.length && !notice"
         class="ak-palette__notice"
       >
-        没有匹配「{{ query.trim() }}」的结果
+        未找到与「{{ query.trim() }}」匹配的结果
       </div>
       <div class="ak-sr-only" aria-live="polite">
         {{ query.trim() && !pending ? `${flat.length} 条结果` : "" }}
@@ -348,7 +348,7 @@ async function searchFiles(q: string, prefix: string, limit: number) {
   });
   if (!data) {
     if (response.status === 503)
-      notice.value = "文件搜索繁忙或索引还在准备，稍后再试";
+      notice.value = "搜索索引正在准备中，请稍后再试";
     return { items: [] as Item[], truncated: false };
   }
   return { items: data.results.map(fileItem), truncated: data.truncated };
@@ -415,7 +415,7 @@ function search(q: string, mine: number) {
     pending.value++;
     void promise
       .catch(() => {
-        if (mine === seq) notice.value = "有一部分没搜出来，稍后再试";
+        if (mine === seq) notice.value = "部分结果加载失败，请稍后再试";
       })
       .finally(() => {
         if (mine === seq) pending.value--;
@@ -432,7 +432,7 @@ function search(q: string, mine: number) {
         key: "files",
         label: "文件",
         items: [...raw.items, ...gamedata.items],
-        note: raw.truncated || gamedata.truncated ? "只列出前几条" : undefined,
+        note: raw.truncated || gamedata.truncated ? "仅显示前几条" : undefined,
       };
       publish();
     }),
@@ -452,7 +452,7 @@ function search(q: string, mine: number) {
     searchBundles(q).then((items) => {
       result.bundle = {
         key: "bundle",
-        label: "Bundle",
+        label: "资源包",
         items,
         note: latest.value?.resVersion,
       };
@@ -508,6 +508,7 @@ const SHORTCUTS = [
   { to: "/manifest", label: "清单" },
   { to: "/asset", label: "文件" },
   { to: "/story", label: "剧情资源" },
+  { to: "/launcher", label: "PC 客户端" },
 ];
 const isMac = /Mac|iPhone|iPad/u.test(navigator.platform);
 </script>

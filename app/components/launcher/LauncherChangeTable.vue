@@ -1,80 +1,64 @@
 <template>
-  <table
-    class="ak-table ak-table--compact launcher-changes"
-    aria-label="版本差异表"
-    role="table"
-  >
-    <thead class="launcher-changes__columns" role="rowgroup">
-      <tr role="row">
-        <th scope="col" class="launcher-changes__mark">
-          <span class="ak-sr-only">标记</span>
-        </th>
-        <th scope="col">路径</th>
-        <th scope="col" class="launcher-changes__delta">变化</th>
-        <th scope="col" class="launcher-changes__version">基准版本</th>
-        <th scope="col" class="launcher-changes__version">对比版本</th>
-      </tr>
-    </thead>
-    <tbody role="rowgroup">
-      <tr
-        v-for="row in rows"
-        :key="row.path"
-        class="launcher-changes__row"
-        :class="[`is-${row.kind}`, { 'is-selected': row.path === selected }]"
-        role="row"
-        @click="emit('select', row.path)"
-      >
-        <td class="launcher-changes__mark" role="cell">
-          <ChangeMark :kind="row.kind" aria-hidden="true" />
-        </td>
-        <td class="launcher-changes__path" role="cell">
-          <button
-            type="button"
-            class="launcher-changes__file"
-            :aria-expanded="row.path === selected"
-            @click.stop="emit('select', row.path)"
-          >
-            <LauncherPath :path="row.path" />
-          </button>
-          <span class="launcher-changes__change">
-            <span v-if="row.delta != null" class="ak-sr-only">{{
-              row.label
-            }}</span>
-            <span>{{
-              row.delta != null ? formatDelta(row.delta) : row.label
-            }}</span>
-          </span>
-        </td>
-        <td class="launcher-changes__delta" role="cell">
-          <span v-if="row.delta != null" class="ak-sr-only">{{
-            row.label
-          }}</span>
-          <span>{{
-            row.delta != null ? formatDelta(row.delta) : row.label
-          }}</span>
-        </td>
-        <td
-          v-for="side in row.sides"
-          :key="side.label"
-          class="launcher-changes__values"
-          role="cell"
+  <div class="launcher-changes">
+    <table
+      class="ak-table ak-table--compact"
+      :aria-label="single ? '文件清单' : '版本差异表'"
+    >
+      <thead>
+        <tr>
+          <th v-if="!single" class="launcher-changes__mark">
+            <span class="ak-sr-only">变更</span>
+          </th>
+          <th>路径</th>
+          <th class="launcher-changes__num">大小</th>
+          <th v-if="!single" class="launcher-changes__num">变化</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr
+          v-for="row in rows"
+          :key="row.path"
+          class="launcher-changes__row"
+          :class="[
+            !single && `is-${row.kind}`,
+            { 'is-selected': row.path === selected },
+          ]"
+          :aria-selected="row.path === selected"
+          @click="emit('select', row.path)"
         >
-          <span class="launcher-changes__side-label">{{ side.label }}</span>
-          <span v-if="side.size != null" class="launcher-changes__size">{{
-            formatSize(side.size)
-          }}</span>
-          <code v-if="side.md5" class="launcher-changes__hash">{{
-            side.md5
-          }}</code>
-          <span
-            v-if="side.size == null && !side.md5"
-            class="launcher-changes__missing"
-            >—</span
-          >
-        </td>
-      </tr>
-    </tbody>
-  </table>
+          <td v-if="!single" class="launcher-changes__mark">
+            <ChangeMark :kind="row.kind" aria-hidden="true" />
+          </td>
+          <td class="launcher-changes__path">
+            <button
+              type="button"
+              class="launcher-changes__file"
+              :aria-expanded="row.path === selected"
+              @click.stop="emit('select', row.path)"
+            >
+              <LauncherPath :path="row.path" />
+            </button>
+          </td>
+          <td class="launcher-changes__num">
+            {{ row.size != null ? formatSize(row.size) : "—" }}
+          </td>
+          <template v-if="!single">
+            <td
+              v-if="row.delta != null"
+              class="launcher-changes__num launcher-changes__delta"
+              :class="{ 'is-up': row.delta > 0, 'is-down': row.delta < 0 }"
+            >
+              <span class="ak-sr-only">{{ row.label }}</span>
+              {{ formatDelta(row.delta) }}
+            </td>
+            <td v-else class="launcher-changes__num launcher-changes__dim">
+              {{ row.label }}
+            </td>
+          </template>
+        </tr>
+      </tbody>
+    </table>
+  </div>
 </template>
 
 <script setup lang="ts">
@@ -90,23 +74,29 @@ export type LauncherChange = components["schemas"]["LauncherDiff"] & {
   kind: ChangeKind;
 };
 
-const props = defineProps<{ changes: LauncherChange[]; selected?: string }>();
+/**
+ * Compact, scannable PC client file table matching the Android diff table.
+ * Full old/new sizes, MD5 hashes, and download actions live in LauncherFileDetail.
+ */
+const props = defineProps<{
+  changes: LauncherChange[];
+  selected?: string;
+  single?: boolean;
+}>();
 const emit = defineEmits<{ select: [path: string] }>();
+
 const rows = computed(() =>
   props.changes.map((change) => {
-    const { path, kind, oldMd5, newMd5, oldSize, newSize } = change;
+    const { path, kind, oldSize, newSize } = change;
     return {
       path,
       kind,
       label: KIND_LABEL[kind],
+      size: newSize ?? oldSize,
       delta:
         kind === "chg" && oldSize != null && newSize != null
           ? newSize - oldSize
           : undefined,
-      sides: [
-        { label: "基准版本", size: oldSize, md5: oldMd5 },
-        { label: "对比版本", size: newSize, md5: newMd5 },
-      ],
     };
   }),
 );
@@ -116,20 +106,33 @@ const rows = computed(() =>
 @use "~/styles/shared" as *;
 
 .launcher-changes {
-  table-layout: fixed;
+  overflow-x: auto;
 
   &__row {
     @include kind-colors;
 
     cursor: pointer;
 
-    > td:first-child {
-      box-shadow: inset 3px 0 var(--_c, transparent);
+    &.is-add > td:first-child,
+    &.is-chg > td:first-child,
+    &.is-rem > td:first-child,
+    &.is-same > td:first-child {
+      box-shadow: inset 3px 0 var(--_c);
+    }
+
+    &.is-rem > td,
+    &.is-same > td {
+      color: var(--ak-fg-muted);
     }
   }
 
   &__mark {
-    width: 2.25rem;
+    width: 28px;
+  }
+
+  &__path {
+    width: 100%;
+    max-width: 0;
   }
 
   &__file {
@@ -149,97 +152,23 @@ const rows = computed(() =>
     }
   }
 
-  &__delta {
+  &__num {
     @include num;
-
-    width: 6rem;
   }
 
-  td#{&}__delta {
-    color: var(--_c, var(--ak-fg-muted));
-  }
-
-  &__version {
-    width: clamp(8rem, 23cqw, 14rem);
-  }
-
-  &__change,
-  &__side-label {
-    display: none;
-  }
-
-  &__size {
-    font-variant-numeric: tabular-nums;
-  }
-
-  &__hash {
-    @include mono(11px);
-
-    display: block;
-    overflow-wrap: anywhere;
+  &__dim {
     color: var(--ak-fg-muted);
   }
 
-  &__missing {
+  &__delta {
     color: var(--ak-fg-muted);
-  }
 
-  @media (max-width: 759px) {
-    &__columns {
-      display: none;
+    &.is-up {
+      color: var(--ak-rt-vup, var(--ak-accent));
     }
 
-    &,
-    tbody {
-      display: block;
-    }
-
-    &__row {
-      display: grid;
-      grid-template-columns: max-content repeat(2, minmax(0, 1fr));
-      border-bottom: 1px solid var(--ak-border);
-      box-shadow: inset 3px 0 var(--_c, transparent);
-
-      &:last-child {
-        border-bottom: 0;
-      }
-
-      > td {
-        border-bottom: 0;
-      }
-
-      > td:first-child {
-        width: auto;
-        padding-left: var(--ak-space-3);
-        box-shadow: none;
-      }
-    }
-
-    &__path {
-      grid-column: 2 / -1;
-    }
-
-    &__delta {
-      display: none;
-    }
-
-    &__values:nth-last-child(2) {
-      grid-column: 2;
-    }
-
-    &__change,
-    &__side-label {
-      display: block;
-      color: var(--ak-fg-muted);
-      font-size: var(--ak-fs-xs);
-    }
-
-    &__hash {
-      line-height: 1.3;
-    }
-
-    &__change {
-      color: var(--_c, var(--ak-fg-muted));
+    &.is-down {
+      color: var(--ak-rt-vdown, var(--ak-warning));
     }
   }
 }

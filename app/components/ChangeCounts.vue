@@ -1,32 +1,39 @@
 <template>
-  <span class="change-counts">
-    <span v-if="counts.add" class="is-add">+{{ counts.add }}</span>
-    <span v-if="counts.chg" class="is-chg">~{{ counts.chg }}</span>
-    <span v-if="counts.mov" class="is-mov" title="移动">→{{ counts.mov }}</span>
-    <span v-if="counts.rem" class="is-rem">−{{ counts.rem }}</span>
+  <span v-if="total > 0" class="change-counts" :title="summary">
+    {{ formatCount(total) }}
   </span>
 </template>
 
 <script setup lang="ts">
+import { computed } from "vue";
+import { KIND_LABEL } from "~/common/bundles";
+import { formatCount } from "~/common/utils";
 import type { ChangeKind } from "~/common/bundles";
 
-/** Nonzero change counts, each in its change colour. */
-defineProps<{ counts: Record<ChangeKind, number> }>();
+/**
+ * Compact total count for a tree directory, with the per-kind breakdown in the
+ * tooltip so directory names stay legible instead of being crowded by 4 badges.
+ */
+const props = defineProps<{ counts: Record<ChangeKind, number> }>();
+
+const ORDER: ChangeKind[] = ["add", "chg", "mov", "rem", "same"];
+const total = computed(() =>
+  ORDER.reduce((sum, kind) => sum + props.counts[kind], 0),
+);
+const summary = computed(() =>
+  ORDER.flatMap((kind) =>
+    props.counts[kind]
+      ? [`${KIND_LABEL[kind]} ${formatCount(props.counts[kind])}`]
+      : [],
+  ).join(" · "),
+);
 </script>
 
 <style scoped lang="scss">
-@use "~/styles/shared" as *;
-
 .change-counts {
-  display: inline-flex;
-  gap: 6px;
   font-variant-numeric: tabular-nums;
-
-  > span {
-    @include kind-colors;
-
-    color: var(--_c);
-    font-weight: 600;
-  }
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ak-fg-muted);
 }
 </style>
