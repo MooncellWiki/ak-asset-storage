@@ -7,8 +7,12 @@
 //! clips, and `gamedata/latest` names the current version), while a link that
 //! is absolute or climbs out of the root is refused, even one swapped in
 //! during a lookup. On Linux the kernel enforces this with
-//! `openat2(RESOLVE_BENEATH)`. Only regular files and directories are exposed;
-//! anything else is refused after a `stat`, without being opened.
+//! `openat2(RESOLVE_BENEATH)`. Only regular files and directories are exposed:
+//! metadata and listings refuse anything else from its `stat`, and
+//! [`OpenSecureDir::open_file`] returns only a file whose opened handle is a
+//! regular file. A special file swapped in between that `stat` and the open
+//! can still be opened briefly (without blocking, on Unix) before the handle
+//! check refuses it.
 
 use cap_std::{
     ambient_authority,
@@ -108,8 +112,9 @@ impl OpenSecureDir {
     }
 
     /// The directory's own metadata and its regular files and directories.
-    /// Links that escape, loop, or dangle, special files, and entries removed
-    /// while listing are left out instead of failing the whole listing.
+    /// Links that escape, loop, dangle, or pass through a regular file,
+    /// special files, and entries removed while listing are left out instead
+    /// of failing the whole listing.
     pub fn read_dir(&self, path: &Path) -> io::Result<(AssetMetadata, Vec<SecureEntry>)> {
         let path = relative_path(path)?;
         let metadata = AssetMetadata::checked(&self.stat(&path)?)?;
@@ -137,7 +142,9 @@ impl OpenSecureDir {
                 Err(err)
                     if matches!(
                         err.kind(),
-                        io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+                        io::ErrorKind::NotFound
+                            | io::ErrorKind::PermissionDenied
+                            | io::ErrorKind::NotADirectory
                     ) =>
                 {
                     debug!(entry = %entry_path.display(), error = %err, "skipping asset entry");
@@ -357,7 +364,13 @@ mod tests {
     #[test]
     fn dangling_links_and_special_files_are_left_out() {
         let fixture = Fixture::new();
+        fixture.link("../audio/clip.mp3", "raw/audio_bank/kept.mp3");
         fixture.link("missing.mp3", "raw/audio_bank/dangling.mp3");
+        // A regular file in the middle of the target fails with `ENOTDIR`.
+        fixture.link(
+            "../audio/clip.mp3/nested",
+            "raw/audio_bank/through_file.mp3",
+        );
         let status = Command::new("mkfifo")
             .arg(fixture.assets.join("raw/audio_bank/pipe"))
             .status()
@@ -369,12 +382,16 @@ mod tests {
             dir.metadata(Path::new("raw/audio_bank/dangling.mp3")),
             ErrorKind::NotFound,
         );
+        assert_refused(
+            dir.metadata(Path::new("raw/audio_bank/through_file.mp3")),
+            ErrorKind::NotADirectory,
+        );
         // Refused from its `stat`, so the open never blocks on the FIFO.
         assert_refused(
             dir.open_file(Path::new("raw/audio_bank/pipe")),
             ErrorKind::PermissionDenied,
         );
-        assert_eq!(fixture.names("raw/audio_bank"), Vec::<String>::new());
+        assert_eq!(fixture.names("raw/audio_bank"), ["kept.mp3"]);
     }
 
     #[test]

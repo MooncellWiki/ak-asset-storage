@@ -59,13 +59,13 @@ pub fn serve_asset_dir(asset_base_path: PathBuf, dir: &'static str) -> MethodRou
     let header_layer = SetResponseHeaderLayer::overriding(CONTENT_TYPE, set_text_plain_charset);
     let backend = SecureBackend {
         assets: SecureDir::new(asset_base_path),
-        dir,
     };
     get_service(
         ServiceBuilder::new()
             .layer(header_layer)
-            // The backend resolves paths below the asset root itself.
-            .service(ServeDir::with_backend("", backend)),
+            // `ServeDir` hands the backend `./<dir>/<request path>`; the backend
+            // resolves it below the asset root, not the working directory.
+            .service(ServeDir::with_backend(dir, backend)),
     )
 }
 
@@ -74,7 +74,6 @@ type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 #[derive(Clone, Debug)]
 struct SecureBackend {
     assets: SecureDir,
-    dir: &'static str,
 }
 
 impl SecureBackend {
@@ -82,12 +81,10 @@ impl SecureBackend {
     /// at a time, and the volume may be a network filesystem.
     fn lookup<T: Send + 'static>(
         &self,
-        path: &Path,
+        path: PathBuf,
         lookup: impl FnOnce(&SecureDir, &Path) -> io::Result<T> + Send + 'static,
     ) -> BoxFuture<'static, io::Result<T>> {
         let assets = self.assets.clone();
-        // `ServeDir::with_backend` prefixes requested paths with its `.` base.
-        let path = Path::new(self.dir).join(path.strip_prefix(".").unwrap_or(path));
         Box::pin(async move {
             tokio::task::spawn_blocking(move || lookup(&assets, &path))
                 .await
@@ -106,14 +103,14 @@ impl Backend for SecureBackend {
     // `NotADirectory`, `InvalidInput`) and missing files with 404, and real
     // I/O failures with 500.
     fn open(&self, path: PathBuf) -> Self::OpenFuture {
-        self.lookup(&path, |assets, path| {
+        self.lookup(path, |assets, path| {
             let file = assets.open_file(path)?;
             Ok(SecureFile(tokio::fs::File::from_std(file)))
         })
     }
 
     fn metadata(&self, path: PathBuf) -> Self::MetadataFuture {
-        self.lookup(&path, SecureDir::metadata)
+        self.lookup(path, SecureDir::metadata)
     }
 }
 
