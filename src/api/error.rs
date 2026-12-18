@@ -16,6 +16,8 @@ pub enum WebError {
     Unauthorized(String),
     #[error("Bad Request: {0}")]
     BadRequest(String),
+    #[error("Conflict: {0}")]
+    Conflict(&'static str),
 }
 
 #[derive(Debug, Serialize)]
@@ -44,35 +46,90 @@ impl From<AppError> for WebError {
             err @ AppError::ExternalService(..) => Self::ServiceUnavailable(err.into()),
             AppError::Unavailable(message) => Self::Unavailable(message),
             AppError::InvalidInput(message) => Self::BadRequest(message),
+            AppError::JobAlreadyRunning(_) => {
+                Self::Conflict("An extraction job is already running")
+            }
         }
     }
 }
 
 impl IntoResponse for WebError {
     fn into_response(self) -> axum::response::Response {
-        tracing::error!(error.msg = %self, error.details = ?self, "controller_error");
-        match self {
-            err @ Self::CustomApiError(..) => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(ApiErrorDetail::from(err)),
-            )
-                .into_response(),
-            err @ Self::NotFound => {
-                (StatusCode::NOT_FOUND, Json(ApiErrorDetail::from(err))).into_response()
-            }
-            err @ (Self::ServiceUnavailable(..) | Self::Unavailable(..)) => (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(ApiErrorDetail::from(err)),
-            )
-                .into_response(),
-            err @ Self::Unauthorized(..) => {
-                (StatusCode::UNAUTHORIZED, Json(ApiErrorDetail::from(err))).into_response()
-            }
-            err @ Self::BadRequest(..) => {
-                (StatusCode::BAD_REQUEST, Json(ApiErrorDetail::from(err))).into_response()
-            }
+        let status = match self {
+            Self::CustomApiError(..) => StatusCode::INTERNAL_SERVER_ERROR,
+            Self::NotFound => StatusCode::NOT_FOUND,
+            Self::ServiceUnavailable(..) | Self::Unavailable(..) => StatusCode::SERVICE_UNAVAILABLE,
+            Self::Unauthorized(..) => StatusCode::UNAUTHORIZED,
+            Self::BadRequest(..) => StatusCode::BAD_REQUEST,
+            Self::Conflict(..) => StatusCode::CONFLICT,
+        };
+        if status.is_server_error() {
+            tracing::error!(status = status.as_u16(), error.msg = %self, error.details = ?self, "controller_error");
+        } else {
+            // WARN also creates Sentry events. Keep rejected requests in the application logs.
+            tracing::info!(status = status.as_u16(), error.msg = %self, "controller_error");
         }
+        (status, Json(ApiErrorDetail::from(self))).into_response()
     }
 }
 
 pub type WebResult<T> = std::result::Result<T, WebError>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+    use tracing::{Event, Level};
+    use tracing_subscriber::{Layer, Registry, layer::Context, prelude::*};
+
+    struct LogLevels(mpsc::Sender<Level>);
+
+    impl Layer<Registry> for LogLevels {
+        fn on_event(&self, event: &Event<'_>, _: Context<'_, Registry>) {
+            self.0.send(*event.metadata().level()).unwrap();
+        }
+    }
+
+    #[test]
+    fn only_server_errors_are_logged_as_errors() {
+        let (tx, rx) = mpsc::channel();
+        let subscriber = tracing_subscriber::registry().with(LogLevels(tx));
+        let _guard = tracing::subscriber::set_default(subscriber);
+        for (error, status, level) in [
+            (
+                WebError::BadRequest("invalid".into()),
+                StatusCode::BAD_REQUEST,
+                Level::INFO,
+            ),
+            (
+                WebError::Unauthorized("missing".into()),
+                StatusCode::UNAUTHORIZED,
+                Level::INFO,
+            ),
+            (WebError::NotFound, StatusCode::NOT_FOUND, Level::INFO),
+            (
+                AppError::JobAlreadyRunning("extractor".into()).into(),
+                StatusCode::CONFLICT,
+                Level::INFO,
+            ),
+            (
+                AppError::Application(anyhow::anyhow!("internal")).into(),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Level::ERROR,
+            ),
+            (
+                AppError::ExternalService(anyhow::anyhow!("upstream")).into(),
+                StatusCode::SERVICE_UNAVAILABLE,
+                Level::ERROR,
+            ),
+            (
+                AppError::Unavailable("busy".into()).into(),
+                StatusCode::SERVICE_UNAVAILABLE,
+                Level::ERROR,
+            ),
+        ] {
+            assert_eq!(error.into_response().status(), status);
+            assert_eq!(rx.try_recv().unwrap(), level, "{status}");
+        }
+    }
+}

@@ -17,7 +17,7 @@ use kube::{
 use std::collections::BTreeMap;
 use std::time::Duration;
 use tokio::time::sleep;
-use tracing::{info, warn};
+use tracing::info;
 
 /// Upper bound for waiting on a stale Job object to disappear after
 /// requesting its deletion. Job objects leave etcd immediately (they carry
@@ -103,12 +103,10 @@ impl KubernetesClient {
             match jobs.get(job_name).await {
                 Ok(existing) => {
                     if job_is_active(&existing) {
-                        return Err(AppError::ExternalService(anyhow!(
-                            "Job {job_name} is already running"
-                        )));
+                        return Err(AppError::JobAlreadyRunning(job_name.to_owned()));
                     }
 
-                    warn!("Job {job_name} exists but is not running, removing it");
+                    info!("Job {job_name} exists but is not running, removing it");
                     let existing_uid = existing.uid();
                     let delete_params = DeleteParams {
                         // batch/v1 Jobs orphan their pods unless told
@@ -123,7 +121,7 @@ impl KubernetesClient {
                     match jobs.delete(job_name, &delete_params).await {
                         Ok(_) => {}
                         Err(kube::Error::Api(err)) if err.code == 409 || err.code == 404 => {
-                            warn!(
+                            info!(
                                 "Job {job_name} changed under us on attempt {}, re-reading",
                                 attempt + 1
                             );
@@ -148,7 +146,7 @@ impl KubernetesClient {
                 // A concurrent launch created the Job between our check and
                 // create; re-read to report what actually occupies the name.
                 Err(kube::Error::Api(err)) if err.code == 409 => {
-                    warn!(
+                    info!(
                         "Job {job_name} was created concurrently on attempt {}, re-reading",
                         attempt + 1
                     );
@@ -816,7 +814,7 @@ mod tests {
         let launcher = launcher(fake.clone(), config()).await;
 
         let error = launch(&launcher).await.unwrap_err();
-        assert!(error.to_string().contains("already running"), "{error:?}");
+        assert!(matches!(error, AppError::JobAlreadyRunning(_)), "{error:?}");
         assert!(fake.deletes.lock().unwrap().is_empty());
         assert_eq!(fake.current_uid(), Some(json!("running")));
     }
@@ -844,7 +842,7 @@ mod tests {
         let error = launch(&launcher).await.unwrap_err();
         // The recreated Job carries a new UID, so the wait ends at once and
         // the re-read reports it instead of timing out on the shared name.
-        assert!(error.to_string().contains("already running"), "{error:?}");
+        assert!(matches!(error, AppError::JobAlreadyRunning(_)), "{error:?}");
         assert!(started.elapsed() < Duration::from_secs(5));
         assert_eq!(fake.deletes.lock().unwrap().len(), 1);
     }

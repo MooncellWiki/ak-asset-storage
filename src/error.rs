@@ -12,6 +12,9 @@ pub enum AppError {
     #[error("Invalid input: {0}")]
     InvalidInput(String),
 
+    #[error("Job {0} is already running")]
+    JobAlreadyRunning(String),
+
     /// A transient condition (search capacity exhausted, index not built
     /// yet) the caller should back off from and retry. The message is fixed
     /// text written by us, so it is safe to echo back.

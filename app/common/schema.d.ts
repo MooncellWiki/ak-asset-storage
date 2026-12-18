@@ -761,8 +761,22 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description An extraction job is already running */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             /** @description Internal server error */
             500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Kubernetes Job launcher unavailable */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
