@@ -117,6 +117,8 @@ async function submit() {
       error.value = "访问令牌无效";
     } else if (response.status === 400) {
       error.value = "参数有误，请检查版本号与任务名";
+    } else if (response.status === 409) {
+      error.value = "已有解包任务正在运行，请等任务结束后再试";
     } else {
       error.value = `启动解包失败（HTTP ${response.status}）`;
     }

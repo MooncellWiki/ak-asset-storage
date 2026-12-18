@@ -218,9 +218,11 @@ pub async fn get_item_demand(
     request_body = DockerLaunchRequest,
     responses(
         (status = 200, description = "Container launched successfully", body = DockerLaunchResponse),
-        (status = 401, description = "Unauthorized - invalid or missing authentication token"),
         (status = 400, description = "Bad request - invalid parameters"),
-        (status = 500, description = "Internal server error")
+        (status = 401, description = "Unauthorized - invalid or missing authentication token"),
+        (status = 409, description = "An extraction job is already running"),
+        (status = 500, description = "Internal server error"),
+        (status = 503, description = "Kubernetes Job launcher unavailable")
     ),
     security(("torappu-auth" = []))
 )]
