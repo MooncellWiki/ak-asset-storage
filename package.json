@@ -8,7 +8,7 @@
     "lint:fix": "eslint --fix .",
     "build": "vite build",
     "dev": "vite --open",
-    "typecheck": "vue-tsc --noEmit -p tsconfig.app.json && tsc --noEmit -p tsconfig.node.json",
+    "typecheck": "vue-tsc --noEmit -p tsconfig.app.json && vue-tsc --noEmit -p tsconfig.node.json",
     "preview": "vite preview",
     "api": "openapi-typescript http://localhost:5150/api/v1/openapi.json -o ./app/common/schema.d.ts"
   },
@@ -27,7 +27,6 @@
   "devDependencies": {
     "@types/markdown-it": "^14.2.0",
     "@types/node": "^26.6.12",
-    "@typescript/native": "npm:typescript@^7.1.2",
     "@vitejs/plugin-vue": "^6.1.2",
     "@vitejs/plugin-vue-jsx": "^5.1.8",
     "@xwbx/eslint-config": "^0.16.0",
@@ -37,7 +36,7 @@
     "openapi-typescript": "^7.13.0",
     "sass-embedded": "^2.2.0",
     "smol-toml": "^1.9.1",
-    "typescript": "npm:@typescript/typescript6@^6.0.2",
+    "typescript": "^6.0.3",
     "vite": "^8.4.4",
     "vue-tsc": "^3.4.3"
   }
