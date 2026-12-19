@@ -104,6 +104,8 @@ pub struct ManifestDetailQuery {
 pub struct BundleListQuery {
     /// Bundle path substring (matched literally). Blank counts as absent.
     pub path: Option<String>,
+    /// Match the full path instead of a substring. Requires a non-blank path.
+    pub exact: Option<bool>,
     /// Exact file hash. Blank counts as absent.
     pub hash: Option<String>,
     pub file: Option<i32>,
@@ -115,18 +117,18 @@ pub struct BundleListQuery {
 }
 
 impl BundleListQuery {
-    /// Blank filters carry no information and would match everything, so
-    /// they count as absent (surrounding whitespace is trimmed); at least
-    /// one of path/hash/file/version must remain or the request would dump
-    /// the whole table.
+    /// Ignore blank filters. An exact path keeps its original whitespace
+    /// and does not need LIKE escaping.
     pub(crate) fn normalized(&self) -> BundleFilter {
+        let exact = self.exact.unwrap_or(false);
+        let path = self.path.as_deref().filter(|p| !p.trim().is_empty());
         BundleFilter {
-            path: self
-                .path
-                .as_deref()
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(escape_like),
+            path: if exact {
+                path.map(str::to_owned)
+            } else {
+                path.map(str::trim).map(escape_like)
+            },
+            exact,
             hash: self
                 .hash
                 .as_deref()

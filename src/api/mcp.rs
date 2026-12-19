@@ -797,6 +797,7 @@ impl AkAssetMcpServer {
             .query_bundles_with_details_page(
                 &BundleFilter {
                     path: path_filter.map(escape_like),
+                    exact: false,
                     hash: hash_filter.map(str::to_string),
                     file: params.file_id,
                     version: version_filter,
