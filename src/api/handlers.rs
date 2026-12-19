@@ -6,10 +6,10 @@ use crate::{
         state::AppState,
         story,
         types::{
-            AssetSearchQuery, BundleListQuery, BundleListResponse, DockerLaunchRequest,
-            DockerLaunchResponse, Health, ManifestChildrenQuery, ManifestDetailQuery,
-            ManifestSearchQuery, StoryResourceListQuery, StoryResourceListResponse,
-            StoryResourceUsageQuery, StoryResourceUsageResponse,
+            AssetSearchQuery, BundleHistoryQuery, BundleListQuery, BundleListResponse,
+            DockerLaunchRequest, DockerLaunchResponse, Health, ManifestChildrenQuery,
+            ManifestDetailQuery, ManifestSearchQuery, StoryResourceListQuery,
+            StoryResourceListResponse, StoryResourceUsageQuery, StoryResourceUsageResponse,
         },
         utils::{escape_like, json},
     },
@@ -75,6 +75,23 @@ pub async fn get_bundle(State(state): State<AppState>, Path(id): Path<i32>) -> W
         .await?
         .ok_or(WebError::NotFound)?;
     Ok(json(result))
+}
+
+#[utoipa::path(
+    get, path = "/bundle/history", tag = "bundle", params(BundleHistoryQuery),
+    responses(
+        (status = 200, description = "First appearance and content changes at this exact path, newest first", body = [BundleDetails]),
+        (status = 400, description = "Missing or invalid path")
+    )
+)]
+pub async fn bundle_history(
+    State(state): State<AppState>,
+    Query(query): Query<BundleHistoryQuery>,
+) -> WebResult<Response> {
+    if query.path.trim().is_empty() || query.path.contains('\0') {
+        return Err(WebError::BadRequest("invalid bundle path".to_string()));
+    }
+    Ok(json(state.database.bundle_history(&query.path).await?))
 }
 
 #[debug_handler]

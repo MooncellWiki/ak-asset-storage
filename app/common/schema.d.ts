@@ -52,6 +52,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/bundle/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["bundle_history"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/bundle/{id}": {
         parameters: {
             query?: never;
@@ -696,6 +712,36 @@ export interface operations {
                 };
             };
             /** @description No filter provided, or invalid limit/cursor */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    bundle_history: {
+        parameters: {
+            query: {
+                /** @description Exact bundle path, including any directory components. */
+                path: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description First appearance and content changes at this exact path, newest first */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BundleDetails"][];
+                };
+            };
+            /** @description Missing or invalid path */
             400: {
                 headers: {
                     [name: string]: unknown;

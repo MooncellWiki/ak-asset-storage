@@ -49,6 +49,7 @@ pub fn build_router(state: AppState) -> Router {
         .routes(routes!(handlers::get_version))
         .routes(routes!(handlers::get_files_by_version))
         .routes(routes!(handlers::get_bundle))
+        .routes(routes!(handlers::bundle_history))
         .routes(routes!(handlers::filter_bundle))
         .routes(routes!(handlers::list_manifest_children))
         .routes(routes!(handlers::get_manifest_detail))
@@ -186,6 +187,48 @@ mod tests {
     fn mcp_call_json(response: &Value) -> Value {
         assert_eq!(response["result"]["isError"], false, "{response}");
         serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+    }
+
+    #[sqlx::test(fixtures("bundle_ui"))]
+    async fn bundle_history_and_version_search(pool: sqlx::PgPool) {
+        if !binaries_available_for_tests() {
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let router = build_router(mcp_test_state(&pool, &temp).await);
+        let get = |uri: &str| request_json(&router, Request::get(uri).body(Body::empty()).unwrap());
+        let ids = |rows: &Value| {
+            rows.as_array()
+                .unwrap()
+                .iter()
+                .map(|b| b["id"].as_i64().unwrap())
+                .collect::<Vec<_>>()
+        };
+
+        // Oldest to newest the files are A, A, B, A. Keep the reversion,
+        // the change and the first appearance, excluding the prefixed path.
+        let history = get("/api/v1/bundle/history?path=a%25_.ab").await;
+        assert_eq!(ids(&history), [3, 4, 1]);
+        assert_eq!(get("/api/v1/bundle/history?path=missing").await, json!([]));
+        let blank = Request::get("/api/v1/bundle/history?path=%20")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            router.clone().oneshot(blank).await.unwrap().status(),
+            StatusCode::BAD_REQUEST
+        );
+
+        // The version search matches literal substrings. Continue the first
+        // page with the regular cursor, including the tie on path.
+        let url = "/api/v1/bundle?version=1&path=a%25_.ab";
+        assert_eq!(ids(&get(url).await["bundles"]), [3, 4, 5]);
+        let first = get(&format!("{url}&limit=1")).await;
+        assert_eq!(ids(&first["bundles"]), [3]);
+        let cursor = first["nextCursor"].as_str().unwrap();
+        let next = get(&format!("{url}&cursor={cursor}")).await;
+        assert_eq!(ids(&next["bundles"]), [4, 5]);
+        assert!(next["nextCursor"].is_null());
+        assert_eq!(ids(&get(&format!("{url}&file=2")).await["bundles"]), [4]);
     }
 
     #[sqlx::test]

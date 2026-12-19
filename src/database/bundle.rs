@@ -77,6 +77,32 @@ WHERE
         .map_err(|err| AppError::ExternalService(err.into()))
     }
 
+    /// Walk the exact path oldest first, reversing the listing's ID tie-break.
+    /// A file ID identifies one hash. Keep the start of each run, including
+    /// a return to previously used content.
+    pub async fn bundle_history(&self, path: &str) -> AppResult<Vec<BundleDetails>> {
+        let mut rows = query_as!(
+            BundleDetails,
+            r#"
+            SELECT b.id, b.path, b.file AS file_id, b.version AS version_id,
+                   f.hash AS file_hash, f.size AS file_size, v.client AS version_client,
+                   v.res AS version_res, v.is_ready AS version_is_ready
+            FROM bundles b
+            JOIN versions v ON v.id = b.version
+            JOIN files f ON f.id = b.file
+            WHERE b.path = $1
+            ORDER BY v.res COLLATE "C", b.id DESC
+            "#,
+            path
+        )
+        .fetch_all(self.pool())
+        .await
+        .map_err(|err| AppError::ExternalService(err.into()))?;
+        rows.dedup_by_key(|b| b.file_id);
+        rows.reverse();
+        Ok(rows)
+    }
+
     /// One page of the bundle filter query, deterministically ordered by
     /// newest resource version, then by path and bundle ID ascending.
     /// `after` identifies the previous page's last bundle by version ID,
@@ -89,6 +115,38 @@ WHERE
         after: Option<(i32, &str, i32)>,
         limit: i64,
     ) -> AppResult<Vec<BundleDetails>> {
+        // The search palette only needs the first few matches in one version.
+        // Page on the covering (version, path, id) index before loading details.
+        if let (Some(version), Some(path)) = (query.version, &query.path)
+            && query.file.is_none()
+            && query.hash.is_none()
+            && after.is_none()
+        {
+            return query_as!(
+                BundleDetails,
+                r#"
+                SELECT b.id, b.path, b.file AS file_id, b.version AS version_id,
+                       f.hash AS file_hash, f.size AS file_size, v.client AS version_client,
+                       v.res AS version_res, v.is_ready AS version_is_ready
+                FROM (
+                    SELECT id FROM bundles
+                    WHERE version = $1 AND path LIKE '%' || $2 || '%'
+                    ORDER BY path, id LIMIT $3
+                ) page
+                JOIN bundles b ON b.id = page.id
+                JOIN versions v ON v.id = b.version
+                JOIN files f ON f.id = b.file
+                ORDER BY b.path, b.id
+                "#,
+                version,
+                path,
+                limit
+            )
+            .fetch_all(self.pool())
+            .await
+            .map_err(|err| AppError::ExternalService(err.into()));
+        }
+
         let (after_version, after_path, after_id) = match after {
             Some((version, path, id)) => (Some(version), Some(path), Some(id)),
             None => (None, None, None),

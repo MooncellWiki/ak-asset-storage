@@ -101,6 +101,12 @@ pub struct ManifestDetailQuery {
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
+pub struct BundleHistoryQuery {
+    /// Exact bundle path, including any directory components.
+    pub path: String,
+}
+
+#[derive(Debug, Deserialize, IntoParams)]
 pub struct BundleListQuery {
     /// Bundle path substring (matched literally). Blank counts as absent.
     pub path: Option<String>,
