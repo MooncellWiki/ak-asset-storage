@@ -30,9 +30,9 @@ missing_panics_doc = { level = "allow", priority = 1 }
 module_name_repetitions = { level = "allow", priority = 1 }
 
 [workspace.dependencies]
-serde = { version = "1.0.229", features = [ "derive" ] }
-serde_json = "1.0.154"
-tokio = { version = "1.54.0", features = [
+serde = { version = "1.0.230", features = [ "derive" ] }
+serde_json = "1.0.157"
+tokio = { version = "1.54.2", features = [
   "signal",
   "rt-multi-thread",
   "macros",
@@ -40,17 +40,16 @@ tokio = { version = "1.54.0", features = [
   "process",
   "fs",
 ] }
-async-trait = "0.1.92"
-tracing = "0.1.44"
-chrono = "0.4.45"
-clap = { version = "4.6.7", features = [ "derive" ] }
+tracing = "0.1.45"
+chrono = "0.4.46"
+clap = { version = "4.6.10", features = [ "derive" ] }
 axum = { version = "0.8.9", features = [
   "macros",
   "multipart"
 ] }
-bytes = { version = "1.12.1" }
-rust-embed = "8.13.0"
-tracing-subscriber = { version = "0.3.23", features = [
+bytes = { version = "1.12.2" }
+rust-embed = "8.14.0"
+tracing-subscriber = { version = "0.3.24", features = [
   "env-filter",
   "json"
 ] }
@@ -59,7 +58,7 @@ reqwest = { version = "0.13.5", default-features = false, features = [
   "rustls-no-provider",
   "http2",
 ] }
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 tower-http = { version = "0.7.1", features = [
   "timeout",
   "trace",
@@ -69,10 +68,10 @@ tower-http = { version = "0.7.1", features = [
   "set-header"
 ] }
 thiserror = "2.0.21"
-toml = "1.1.8"
-lettre = { version = "0.11.23", features = [ "tokio1-native-tls" ] }
+toml = "1.2.3"
+lettre = { version = "0.11.26", features = [ "tokio1-native-tls" ] }
 serde_variant = "0.1.3"
-object_store = { version = "0.14.2", features = [ "aws" ] }
+object_store = { version = "0.14.3", features = [ "aws" ] }
 sha256 = "1.6.0"
 utoipa = { version = "6.0.0", features = [
   "debug",
@@ -82,14 +81,14 @@ utoipa = { version = "6.0.0", features = [
 utoipa-axum = { version = "0.3.0", features = [ "debug" ] }
 utoipa-scalar = { version = "0.4.0", features = [ "axum" ] }
 mime_guess = { version = "2.0.5" }
-sqlx = { version = "0.9.0", features = [
+sqlx = { version = "0.9.1", features = [
   "runtime-tokio",
   "postgres",
   "tls-rustls",
   "chrono",
   "uuid",
 ] }
-sentry = { version = "0.49.3", features = [
+sentry = { version = "0.49.6", features = [
   "tracing",
   "tower",
   "tower-axum-matched-path",
@@ -97,22 +96,21 @@ sentry = { version = "0.49.3", features = [
 ] }
 tower = "0.5.3"
 futures = "0.3.34"
-zip = { version = "9.0.5" }
-itertools = { version = "0.15.0" }
-walkdir = "2.5.0"
-regex = "1.13.1"
+zip = { version = "9.10.0" }
+walkdir = "3.1.1"
+regex = "1.13.2"
 cap-std = "4.0.3"
 libc = "0.2.191"
-kube = { version = "4.2.0", default-features = false, features = [
+kube = { version = "5.3.0", default-features = false, features = [
   "client",
   "rustls-tls",
 ] }
-k8s-openapi = { version = "0.28.0", features = [ "latest" ] }
-octocrab = "0.54.5"
+k8s-openapi = { version = "0.29.0", features = [ "latest" ] }
+octocrab = "0.55.6"
 base64 = "0.23.1"
 mimalloc = "0.1.52"
 subtle = "2.6.1"
-rmcp = { version = "3.6.0", features = [
+rmcp = { version = "3.16.0", features = [
   "server",
   "macros",
   "transport-streamable-http-server",
@@ -123,14 +121,14 @@ schemars = "1.2.3"
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
-aes = "0.9.3"
-cbc = { version = "0.2.0", features = [
+aes = "0.9.4"
+cbc = { version = "0.2.1", features = [
   "alloc",
   "block-padding",
 ] }
 hex = "0.4.3"
 md-5 = "0.11.0"
-sha2 = "0.11.1"
+sha2 = "0.11.3"
 tempfile = "3.27.0"
 tracing = { workspace = true }
 chrono = { workspace = true }
@@ -157,7 +155,6 @@ sentry = { workspace = true }
 tower = { workspace = true }
 futures = { workspace = true }
 zip = { workspace = true }
-itertools = { workspace = true }
 walkdir = { workspace = true }
 regex = { workspace = true }
 cap-std = { workspace = true }
@@ -167,9 +164,9 @@ subtle = { workspace = true }
 octocrab = { workspace = true }
 base64 = { workspace = true }
 mimalloc = { workspace = true }
-rustls = { version = "0.23.46", default-features = false, features = [
+rustls = { version = "0.23.49", default-features = false, features = [
   "std",
-  "ring"
+  "aws_lc_rs"
 ] }
 rmcp = { workspace = true }
 # Direct dependency: the JsonSchema derive emits `schemars::` paths that

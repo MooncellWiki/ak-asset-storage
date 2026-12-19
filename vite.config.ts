@@ -102,6 +102,7 @@ export default defineConfig({
   },
   plugins: [
     VueRouter({
+      caseSensitive: false,
       routesFolder: "app/pages",
       exclude: "app/**/components/*",
     }),

@@ -162,8 +162,7 @@
           </tr>
           <tr v-for="u in g.items" :key="u.scriptPath">
             <td class="story-path">
-              <span>{{ g.dir }}</span
-              >{{ splitPath(u.scriptPath).name }}
+              <span>{{ g.dir }}</span>{{ splitPath(u.scriptPath).name }}
             </td>
             <td v-if="type === 'character'" class="story-dim">
               {{ u.displayNames.join("、") }}
