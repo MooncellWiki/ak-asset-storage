@@ -2,9 +2,30 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.32.0] - 2026-12-19
+
+[510dba0](510dba0528e58e5ff908ec60c980a4187cb0d6b8)...[71770a9](71770a9614ba2b0bbc5bedce6f81114db943d648)
+
+### 🚀 Features
+
+- 优化前端视觉层次、信息密度与中文文案 (#222) ([7c8021e](https://github.com/MooncellWiki/ak-asset-storage/commit/7c8021e86dcd0f4a2f1f07cf09b0424d285d1a7e))
+
+### 🐛 Bug Fixes
+
+- 防止 extractor 写入的符号链接越出公开资产目录 (#220) ([0f87666](https://github.com/MooncellWiki/ak-asset-storage/commit/0f87666d40cdd1666aefc2cdf2f96597e15a001b))
+- 重复解包返回 409，避免将 4xx 上报到 Sentry (#223) ([13e1479](https://github.com/MooncellWiki/ak-asset-storage/commit/13e147937a613a94315e190791c04982749233cc))
+
+### 📚 Documentation
+
+- 重写并精简项目文档，统一中文表述与结构 (#221) ([72cb5c9](https://github.com/MooncellWiki/ak-asset-storage/commit/72cb5c930c030d540f4b0d8732785402c1317837))
+
+### ⚡ Performance
+
+- 按完整路径查变更历史，优化搜索框的单版本路径查询 (#225) ([af677d0](https://github.com/MooncellWiki/ak-asset-storage/commit/af677d0b35687629e4fce094f515a4b62c6e9d77))
+
 ## [0.31.0] - 2026-12-03
 
-[05b689c](05b689ce1a6010d4849da15bcbd52eb3a3a6cb17)...[f4a4793](f4a47935fdcec3dfa2b3988c6ff3f5d1764f2f61)
+[05b689c](05b689ce1a6010d4849da15bcbd52eb3a3a6cb17)...[510dba0](510dba0528e58e5ff908ec60c980a4187cb0d6b8)
 
 ### 🚀 Features
 
@@ -21,6 +42,7 @@ All notable changes to this project will be documented in this file.
 ### ⚙️ Miscellaneous Tasks
 
 - Remove Claude Code Review workflow ([d6e1914](https://github.com/MooncellWiki/ak-asset-storage/commit/d6e191419483c7b0bc7188b2797f3b41aff5a9e0))
+- Release 0.31.0 ([510dba0](https://github.com/MooncellWiki/ak-asset-storage/commit/510dba0528e58e5ff908ec60c980a4187cb0d6b8))
 
 ## [0.30.0] - 2026-11-14
 
