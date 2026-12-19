@@ -15,7 +15,7 @@ const NEW: &str = include_str!("fixtures/launcher/new.jsonl");
 #[tokio::test]
 #[ignore = "reads the public official-launcher API and encrypted manifest only"]
 async fn validates_live_official_manifest() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let client =
         ak_asset_storage::external::launcher::LauncherClient::new(&LauncherConfig::default())
             .unwrap();
@@ -834,7 +834,7 @@ mod archival {
     #[sqlx::test]
     #[ignore = "requires development S3 on localhost:31000 (arknights-assets, torappu/torappu123)"]
     async fn archives_raw_bytes_and_resumes_only_missing_files(pool: PgPool) {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let db = database(&pool).await;
         let old_ciphertext = encrypt(OLD);
         let new_ciphertext = encrypt(NEW);

@@ -1,7 +1,7 @@
 {
   "type": "module",
   "private": true,
-  "packageManager": "pnpm@12.14.0",
+  "packageManager": "pnpm@12.30.1",
   "scripts": {
     "prepare": "node .husky/install.mjs",
     "lint": "eslint .",
@@ -13,31 +13,31 @@
     "api": "openapi-typescript http://localhost:5150/api/v1/openapi.json -o ./app/common/schema.d.ts"
   },
   "dependencies": {
-    "@mooncellwiki/prts-design-css": "^0.1.34",
-    "@mooncellwiki/prts-design-vue": "^0.1.34",
-    "@vueuse/core": "^15.0.0",
-    "@vueuse/router": "^15.0.0",
+    "@mooncellwiki/prts-design-css": "^0.1.39",
+    "@mooncellwiki/prts-design-vue": "^0.1.39",
+    "@vueuse/core": "^15.1.0",
+    "@vueuse/router": "^15.1.0",
     "date-fns": "^4.4.0",
-    "markdown-it": "^15.0.3",
+    "markdown-it": "^15.1.1",
     "openapi-fetch": "^0.17.0",
-    "shiki": "^4.5.0",
-    "vue": "^3.5.44",
-    "vue-router": "^5.4.0"
+    "shiki": "^4.6.1",
+    "vue": "^3.5.48",
+    "vue-router": "^5.7.6"
   },
   "devDependencies": {
     "@types/markdown-it": "^14.2.0",
-    "@types/node": "^25.9.9",
-    "@vitejs/plugin-vue": "^6.0.10",
-    "@vitejs/plugin-vue-jsx": "^5.1.6",
-    "@xwbx/eslint-config": "^0.15.0",
-    "eslint": "^10.13.0",
+    "@types/node": "^26.6.12",
+    "@vitejs/plugin-vue": "^6.1.2",
+    "@vitejs/plugin-vue-jsx": "^5.1.8",
+    "@xwbx/eslint-config": "^0.16.0",
+    "eslint": "^10.17.0",
     "husky": "^9.1.7",
-    "lint-staged": "^17.6.0",
+    "lint-staged": "^17.7.0",
     "openapi-typescript": "^7.13.0",
-    "sass-embedded": "^1.106.1",
+    "sass-embedded": "^2.2.0",
     "smol-toml": "^1.9.1",
     "typescript": "^6.0.3",
-    "vite": "^8.3.5",
-    "vue-tsc": "^3.3.13"
+    "vite": "^8.4.4",
+    "vue-tsc": "^3.4.3"
   }
 }

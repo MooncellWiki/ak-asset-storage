@@ -1257,7 +1257,7 @@ fn recreate_dir(path: &StdPath) {
 }
 
 fn install_rustls_provider() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }
 
 fn assert_manifest_children(nodes: &[ManifestNode], expected: &[(&str, &str, &str)]) {

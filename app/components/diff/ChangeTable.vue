@@ -24,8 +24,7 @@
             class="changes__path"
             :title="c.kind === 'mov' ? `${c.old.path} → ${c.path}` : c.path"
           >
-            <span>{{ splitPath(c.path).dir }}</span
-            >{{ splitPath(c.path).name }}
+            <span>{{ splitPath(c.path).dir }}</span>{{ splitPath(c.path).name }}
             <span v-if="c.kind === 'mov'">← {{ c.old.path }}</span>
           </td>
           <td class="changes__num">{{ formatSize(size(c)) }}</td>

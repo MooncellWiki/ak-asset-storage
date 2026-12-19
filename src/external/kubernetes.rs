@@ -764,7 +764,7 @@ mod tests {
     }
 
     async fn launcher(fake: Arc<FakeJobs>, config: KubernetesConfig) -> KubernetesClient {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let router = Router::new()
             .route(
                 "/apis/batch/v1/namespaces/{namespace}/jobs",

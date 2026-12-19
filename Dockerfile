@@ -1,14 +1,14 @@
-# syntax=docker/dockerfile:1@sha256:4edf897a3ffa55b89f906fc8cc78afdb3f1834cc9c7083565e611a8a7d5fe99e
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 
 # The frontend is built outside the image and passed in as the `frontend`
 # build context, which replaces this stage:
 #   pnpm build && docker buildx build --build-context frontend=dist .
 # Release uploads that same build to OSS, so the image embeds the uploaded files.
-FROM debian:13-slim@sha256:62bd423aeee912639ca8ee681c2b762cb3e25137e0a92b20be455898a9f034ad AS frontend
+FROM debian:13-slim@sha256:353279db7fe205451ab3aaf24621c31ce51c344b72fc8a1e9e8003dc03833747 AS frontend
 RUN echo 'Build the frontend with `pnpm build`, then pass --build-context frontend=dist' >&2 \
     && exit 1
 
-FROM lukemathwalker/cargo-chef:0.1.78-rust-1.99.1-trixie@sha256:cccf15fc75944521a3aa230fe72a101ee0edc65cd1d4b50b5914ce25317c1805 AS chef
+FROM lukemathwalker/cargo-chef:0.1.78-rust-1.100.1-trixie@sha256:885f118718e924b191b9e413a1607351f9d15d94f37ac06e8c26bf8c27708ad6 AS chef
 ENV RUSTUP_AUTO_INSTALL=0
 WORKDIR /app
 
@@ -38,7 +38,7 @@ RUN mkdir -p /debug \
 FROM scratch AS debug-files
 COPY --from=build-stage /debug/ /
 
-FROM debian:13-slim@sha256:62bd423aeee912639ca8ee681c2b762cb3e25137e0a92b20be455898a9f034ad
+FROM debian:13-slim@sha256:353279db7fe205451ab3aaf24621c31ce51c344b72fc8a1e9e8003dc03833747
 # plocate provides `updatedb`/`plocate` for the asset search index
 # Its postinst skips the initial full-filesystem scan if plocate.db exists.
 # Remove the temporary placeholder: the app builds its own index elsewhere.

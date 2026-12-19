@@ -1107,10 +1107,13 @@ impl ServerHandler for AkAssetMcpServer {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let call = ToolCallContext::new(self, request, context);
-        let tool = self.tool_router.get(call.name());
+        let tool = self.tool_router.get(&request.name);
         let started = Instant::now();
-        let response = match self.tool_router.call(call).await {
+        let response = match self
+            .tool_router
+            .call(ToolCallContext::new(self, request, context))
+            .await
+        {
             // The router also uses INVALID_PARAMS for unknown tools, a protocol error.
             Err(error) if tool.is_some() && error.code == ErrorCode::INVALID_PARAMS => {
                 Ok(tool_error(error.message).into())

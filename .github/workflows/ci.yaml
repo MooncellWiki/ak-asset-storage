@@ -143,7 +143,7 @@ jobs:
           --health-timeout 5s
           --health-retries 12
       rustfs:
-        image: rustfs/rustfs:1.0.3@sha256:9ca9559533b537d10482fe923288b676ad08f92a7069d9a17327fbae3cab688b
+        image: rustfs/rustfs:1.1.0@sha256:2b7ab5b97481d4670de29826b09999ec809ad94e1825cec39642023477742620
         env:
           RUSTFS_ACCESS_KEY: torappu
           RUSTFS_SECRET_KEY: torappu123
@@ -170,7 +170,7 @@ jobs:
       - name: Install SQLx CLI
         uses: taiki-e/install-action@v2
         with:
-          tool: sqlx-cli@0.9.0
+          tool: sqlx-cli@0.9.1
       - name: Install RustFS CLI
         env:
           VERSION: 0.1.36

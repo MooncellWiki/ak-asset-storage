@@ -1,8 +1,11 @@
 use crate::config::{LogFormat, LogLevel, LoggerConfig, SentryConfig};
 use anyhow::Result;
-use sentry::{integrations::tracing::EventFilter, types::Dsn};
+use sentry::{
+    integrations::tracing::{ErrorLayer, SpanLayer},
+    types::Dsn,
+};
 use std::str::FromStr;
-use tracing::{Level, Metadata, level_filters::LevelFilter};
+use tracing::level_filters::LevelFilter;
 use tracing_subscriber::{
     EnvFilter, Layer, Registry,
     fmt::{self, MakeWriter},
@@ -58,13 +61,6 @@ where
     }
 }
 
-fn event_filter(metadata: &Metadata<'_>) -> EventFilter {
-    match metadata.level() {
-        &Level::ERROR | &Level::WARN => EventFilter::Event,
-        _ => EventFilter::Ignore,
-    }
-}
-
 pub fn init_tracing(
     config: &LoggerConfig,
     sentry_cfg: &SentryConfig,
@@ -76,14 +72,11 @@ pub fn init_tracing(
 
     if !layers.is_empty() {
         let env_filter = init_env_filter(config.override_filter.as_ref(), &config.level);
-        let sentry_layer = sentry::integrations::tracing::layer()
-            .event_filter(event_filter)
-            .with_filter(LevelFilter::INFO);
-
         tracing_subscriber::registry()
             .with(layers)
             .with(env_filter)
-            .with(sentry_layer)
+            .with(SpanLayer::new().with_filter(LevelFilter::INFO))
+            .with(ErrorLayer::new().with_filter(LevelFilter::WARN))
             .init();
     }
 
