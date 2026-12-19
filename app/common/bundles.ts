@@ -92,28 +92,11 @@ export function diffBundles(left: Bundle[], right: Bundle[]): Change[] {
   );
 }
 
-/**
- * Versions in which the bundle at `path` got new content, newest first.
- * The API matches path substrings, so other paths are dropped here.
- */
+/** First appearance and content changes at this exact path, newest first. */
 export async function loadBundleHistory(path: string): Promise<Bundle[]> {
-  const rows: Bundle[] = [];
-  let cursor: string | undefined;
-  for (let page = 0; page < 5; page++) {
-    const { data } = await client.GET("/api/v1/bundle", {
-      params: { query: { path, limit: 200, cursor } },
-    });
-    if (!data) break;
-    rows.push(...data.bundles.filter((b) => b.path === path));
-    if (!data.nextCursor) break;
-    cursor = data.nextCursor;
-  }
-  // Rows come newest version first; walk from the oldest and keep each
-  // version whose hash differs from the one before it.
-  const changed: Bundle[] = [];
-  for (let i = rows.length - 1; i >= 0; i--) {
-    const b = rows[i]!;
-    if (changed.at(-1)?.fileHash !== b.fileHash) changed.push(b);
-  }
-  return changed.reverse();
+  const { data } = await client.GET("/api/v1/bundle/history", {
+    params: { query: { path } },
+  });
+  if (!data) throw new Error("bundle history unavailable");
+  return data;
 }

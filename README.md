@@ -101,6 +101,12 @@ docker buildx build --build-context frontend=dist .
 - **`[torappu]`**：配置解包结果目录 `asset_base_path`（其下应包含 `raw/` 与 `gamedata/`）、手动解包接口鉴权令牌 `token`，以及基于 `plocate` 的文件搜索索引。
 - **`[torappu.kubernetes]`（可选）**：启用后，检测到新版本会自动在集群中拉起非 root 的 Torappu 解包 Job。集群凭据按 `$KUBECONFIG` → `~/.kube/config` → Pod ServiceAccount 顺序解析；集群部署请参考 [deploy/k3s/rbac.yaml](deploy/k3s/rbac.yaml) 创建独立的 `ak-asset-extractor` 无权限账号，并在集群侧配置准入策略限制允许的镜像、挂载路径与安全上下文。
 
+### 资源包查询
+
+版本对比页通过 `GET /api/v1/bundle/history?path=完整路径` 查询历次变化。接口按资源版本从新到旧返回首次出现和每次内容变化，连续相同的内容只保留最早一条。资源包移动后，页面分别查询新旧路径。
+
+搜索框用 `GET /api/v1/bundle?version=ID&path=关键词&limit=5` 在最新版本内按字面子串匹配路径。输入完整 SHA-256 时，仍用 `hash` 参数跨版本查找。
+
 ### PC 客户端归档（可选）
 
 在 `worker` 配置中加入 `[launcher]` 段即可开启 PC 官服客户端追踪（默认不启用，也不会触发 Torappu 解包 Job）：
