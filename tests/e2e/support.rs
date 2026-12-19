@@ -775,6 +775,7 @@ pub async fn connect_database() -> Database {
 const fn all_bundles_filter() -> BundleFilter {
     BundleFilter {
         path: None,
+        exact: false,
         hash: None,
         file: None,
         version: None,

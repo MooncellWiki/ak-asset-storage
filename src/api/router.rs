@@ -188,6 +188,87 @@ mod tests {
         serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
     }
 
+    #[sqlx::test(fixtures("bundle_search"))]
+    async fn bundle_search_matches_literal_paths_in_rest_and_mcp(pool: sqlx::PgPool) {
+        if !binaries_available_for_tests() {
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let router = build_router(mcp_test_state(&pool, &temp).await);
+        let rest = |query: &str| {
+            let request = Request::get(format!("/api/v1/bundle?{query}"))
+                .body(Body::empty())
+                .unwrap();
+            request_json(&router, request)
+        };
+        let ids = |rows: &Value| {
+            rows.as_array()
+                .unwrap()
+                .iter()
+                .map(|b| b["id"].as_i64().unwrap())
+                .collect::<Vec<_>>()
+        };
+        let fuzzy = rest("path=a%25_.ab").await;
+        assert_eq!(ids(&fuzzy["bundles"]), [2, 3, 4, 1]);
+        let mcp =
+            mcp_call_json(&mcp_call(&router, "search_bundles", json!({"path": "a%_.ab"})).await);
+        assert_eq!(mcp["results"], fuzzy["bundles"]);
+        let narrowed = mcp_call_json(
+            &mcp_call(
+                &router,
+                "search_bundles",
+                json!({
+                    "path": "a%_.ab", "file_id": 1, "version_id": 1, "limit": 1
+                }),
+            )
+            .await,
+        );
+        assert_eq!(ids(&narrowed["results"]), [2]);
+        assert_eq!(narrowed["truncated"], true);
+        assert_eq!(rest("path=old.ab").await["bundles"], json!([]));
+        assert_eq!(rest("path=missing").await["bundles"], json!([]));
+        assert_eq!(
+            rest("path=%20a%25_.ab&exact=true").await["bundles"],
+            json!([])
+        );
+        let wide = rest("path=wide/&limit=1").await;
+        assert_eq!(wide["bundles"][0]["path"], "wide/0001");
+        assert!(wide["nextCursor"].is_string());
+        assert_eq!(
+            ids(&rest("version=1&path=a%25_.ab").await["bundles"]),
+            [2, 3, 4]
+        );
+        assert_eq!(
+            ids(&rest("path=a%25_.ab&file=1&exact=true").await["bundles"]),
+            [2, 1]
+        );
+        assert_eq!(
+            ids(&rest(&format!("path=a%25_.ab&hash={}", "a".repeat(64))).await["bundles"]),
+            [2, 4, 1]
+        );
+
+        // The first two bundles tie on path and version. Continue past one ID,
+        // then across the version boundary, without including dir/a%_.ab.
+        let first = rest("path=a%25_.ab&exact=true&limit=1").await;
+        assert_eq!(ids(&first["bundles"]), [2]);
+        let cursor = first["nextCursor"].as_str().unwrap();
+        let next = rest(&format!("path=a%25_.ab&exact=true&cursor={cursor}")).await;
+        assert_eq!(ids(&next["bundles"]), [3, 1]);
+        assert!(next["nextCursor"].is_null());
+        for query in [
+            format!("path=a%25_.ab&cursor={cursor}"),
+            "version=1&exact=true".to_owned(),
+        ] {
+            let request = Request::get(format!("/api/v1/bundle?{query}"))
+                .body(Body::empty())
+                .unwrap();
+            assert_eq!(
+                router.clone().oneshot(request).await.unwrap().status(),
+                StatusCode::BAD_REQUEST
+            );
+        }
+    }
+
     #[sqlx::test]
     async fn mcp_lists_pc_launcher_releases_and_files(pool: sqlx::PgPool) {
         if !binaries_available_for_tests() {

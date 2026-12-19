@@ -136,6 +136,10 @@ download_timeout_seconds = 900
 | `GET /api/v1/launcher/diff?from=ID&to=ID`     | 分页对比两个版本的增删改文件                                                         |
 | `GET /api/v1/launcher/releases/{id}/manifest` | 下载数据库保存的原始加密 `game_files` 清单                                           |
 
+### 资源包路径查询
+
+`GET /api/v1/bundle?path=...` 和 MCP 的 `search_bundles` 默认按路径子串匹配，`%` 和 `_` 按字面量处理。查询同一路径的版本历史时，REST 接口可加 `exact=true` 匹配完整路径。使用 `nextCursor` 翻页时应保持路径、匹配方式和其他筛选条件不变。
+
 ### MCP 只读接口（可选）
 
 设置 `[mcp] enable = true` 后，服务会在 `/mcp` 暴露无状态的 Streamable HTTP MCP 端点（只读，多副本无需会话粘滞），支持 AI 客户端查询 Android 版本与数据表就绪状态、资源清单、资源包、剧情资源引用、解包文件以及 PC 归档版本与安装文件。

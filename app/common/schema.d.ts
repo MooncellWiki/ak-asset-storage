@@ -671,6 +671,8 @@ export interface operations {
             query?: {
                 /** @description Bundle path substring (matched literally). Blank counts as absent. */
                 path?: string | null;
+                /** @description Match the full path instead of a substring. Requires a non-blank path. */
+                exact?: boolean | null;
                 /** @description Exact file hash. Blank counts as absent. */
                 hash?: string | null;
                 file?: number | null;

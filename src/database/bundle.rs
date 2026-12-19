@@ -6,9 +6,11 @@ use sqlx::{query, query_as};
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BundleFilter {
-    /// Path substring; callers must pre-escape LIKE metacharacters (`_`,
-    /// `%`, `\`) so the value matches literally.
+    /// A literal path when exact, otherwise a LIKE-escaped substring.
     pub path: Option<String>,
+    /// Cursors issued before exact matching used substring search.
+    #[serde(default)]
+    pub exact: bool,
     pub hash: Option<String>,
     pub file: Option<i32>,
     pub version: Option<i32>,
@@ -100,10 +102,30 @@ WITH filter_file AS (
     SELECT id FROM files WHERE hash = $2::bpchar AND ($3::int IS NULL OR id = $3)
     UNION ALL
     SELECT id FROM files WHERE $2 IS NULL AND id = $3
+), filter_paths AS MATERIALIZED (
+    -- Resolve a substring once across versions. History already has the full path.
+    SELECT CASE WHEN $9::bool THEN ARRAY[$1::varchar] ELSE ARRAY(
+        SELECT path FROM bundle_paths WHERE path LIKE '%' || $1 || '%' LIMIT 4096
+    ) END AS paths
+    WHERE $1 IS NOT NULL AND $2 IS NULL AND $3 IS NULL AND ($4::int IS NULL OR $9)
+), indexed_paths AS (
+    -- Thousands of index probes per release cost more than filtering a release
+    -- directly. At the cap discard the entire array, never return partial results.
+    SELECT paths FROM filter_paths WHERE cardinality(paths) < 4096
 ), matches AS NOT MATERIALIZED (
+    -- Keep the index conditions separate even in generic prepared plans.
+    -- The outer version and cursor bounds apply to each branch.
     SELECT id, version, path FROM bundles
-    WHERE ($1::varchar IS NULL OR path LIKE CONCAT('%', $1, '%'))
-      AND (($2 IS NULL AND $3 IS NULL) OR file = (SELECT id FROM filter_file))
+    WHERE $2 IS NULL AND $3 IS NULL AND NOT EXISTS (SELECT FROM indexed_paths)
+      AND ($1 IS NULL OR path LIKE '%' || $1 || '%')
+    UNION ALL
+    SELECT id, version, path FROM bundles
+    WHERE path = ANY ((SELECT paths FROM indexed_paths)::varchar[])
+    UNION ALL
+    -- A file narrows the search first, even for a very broad substring.
+    SELECT id, version, path FROM bundles
+    WHERE ($2 IS NOT NULL OR $3 IS NOT NULL) AND file = (SELECT id FROM filter_file)
+      AND ($1 IS NULL OR CASE WHEN $9 THEN path = $1 ELSE path LIKE '%' || $1 || '%' END)
 ), page AS MATERIALIZED (
     -- PostgreSQL expands a SELECT-list unnest after ORDER BY and before LIMIT.
     -- Each release supplies its IDs in (path, id) order until the page is full.
@@ -117,6 +139,7 @@ WITH filter_file AS (
            ) END) AS bundle_id
     FROM versions v
     WHERE (($2 IS NULL AND $3 IS NULL) OR EXISTS (SELECT 1 FROM filter_file))
+      AND NOT EXISTS (SELECT FROM filter_paths WHERE cardinality(paths) = 0)
       AND ($4::int IS NULL OR v.id = $4)
       AND ($5 IS NULL OR v.res COLLATE "C" <= (SELECT res FROM versions WHERE id = $5))
     ORDER BY v.res COLLATE "C" DESC
@@ -137,7 +160,8 @@ ORDER BY p.res COLLATE "C" DESC, b.path, b.id
             after_version,
             after_path,
             after_id,
-            limit
+            limit,
+            query.exact
         )
         .fetch_all(self.pool())
         .await

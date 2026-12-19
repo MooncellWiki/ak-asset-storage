@@ -94,16 +94,16 @@ export function diffBundles(left: Bundle[], right: Bundle[]): Change[] {
 
 /**
  * Versions in which the bundle at `path` got new content, newest first.
- * The API matches path substrings, so other paths are dropped here.
  */
 export async function loadBundleHistory(path: string): Promise<Bundle[]> {
   const rows: Bundle[] = [];
   let cursor: string | undefined;
   for (let page = 0; page < 5; page++) {
     const { data } = await client.GET("/api/v1/bundle", {
-      params: { query: { path, limit: 200, cursor } },
+      params: { query: { path, exact: true, limit: 200, cursor } },
     });
     if (!data) break;
+    // Older servers can still ignore `exact` during a rolling upgrade.
     rows.push(...data.bundles.filter((b) => b.path === path));
     if (!data.nextCursor) break;
     cursor = data.nextCursor;

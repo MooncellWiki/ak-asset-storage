@@ -101,6 +101,11 @@ pub async fn filter_bundle(
     }
     let limit = story::page_limit(query.limit).map_err(WebError::from)?;
     let filter = query.normalized();
+    if filter.exact && filter.path.is_none() {
+        return Err(WebError::BadRequest(
+            "exact=true requires a path".to_string(),
+        ));
+    }
     let after = cursor::decode::<cursor::BundleCursor>(query.cursor.as_deref())?;
     if let Some(after) = &after {
         // The keyset bound is only valid for the filter that produced it;
@@ -460,6 +465,7 @@ mod tests {
     fn cursor_filter(path: &str) -> crate::database::bundle::BundleFilter {
         crate::database::bundle::BundleFilter {
             path: Some(path.to_string()),
+            exact: false,
             hash: None,
             file: None,
             version: None,
@@ -515,6 +521,25 @@ mod tests {
             resource_id: "bad\0id".to_string(),
         });
         assert!(cursor::decode::<cursor::ResourceCursor>(Some(&encoded)).is_err());
+    }
+
+    #[test]
+    fn legacy_bundle_cursors_default_to_substring_search() {
+        let encoded = cursor::encode(&serde_json::json!({
+            "filter": {"path": "intro", "hash": null, "file": null, "version": null},
+            "version_id": 7, "path": "intro.ab", "id": 42
+        }));
+        let decoded = cursor::decode::<cursor::BundleCursor>(Some(&encoded))
+            .unwrap()
+            .unwrap();
+        assert_eq!(decoded.filter, cursor_filter("intro"));
+        assert_ne!(
+            decoded.filter,
+            crate::database::bundle::BundleFilter {
+                exact: true,
+                ..cursor_filter("intro")
+            }
+        );
     }
 
     #[test]
