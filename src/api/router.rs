@@ -189,6 +189,14 @@ mod tests {
         serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
     }
 
+    fn bundle_ids(rows: &Value) -> Vec<i64> {
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .map(|b| b["id"].as_i64().unwrap())
+            .collect()
+    }
+
     #[sqlx::test(fixtures("bundle_ui"))]
     async fn bundle_history_and_version_search(pool: sqlx::PgPool) {
         if !binaries_available_for_tests() {
@@ -197,18 +205,11 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let router = build_router(mcp_test_state(&pool, &temp).await);
         let get = |uri: &str| request_json(&router, Request::get(uri).body(Body::empty()).unwrap());
-        let ids = |rows: &Value| {
-            rows.as_array()
-                .unwrap()
-                .iter()
-                .map(|b| b["id"].as_i64().unwrap())
-                .collect::<Vec<_>>()
-        };
 
         // Oldest to newest the files are A, A, B, A. Keep the reversion,
         // the change and the first appearance, excluding the prefixed path.
         let history = get("/api/v1/bundle/history?path=a%25_.ab").await;
-        assert_eq!(ids(&history), [3, 4, 1]);
+        assert_eq!(bundle_ids(&history), [3, 4, 1]);
         assert_eq!(get("/api/v1/bundle/history?path=missing").await, json!([]));
         let blank = Request::get("/api/v1/bundle/history?path=%20")
             .body(Body::empty())
@@ -221,14 +222,61 @@ mod tests {
         // The version search matches literal substrings. Continue the first
         // page with the regular cursor, including the tie on path.
         let url = "/api/v1/bundle?version=1&path=a%25_.ab";
-        assert_eq!(ids(&get(url).await["bundles"]), [3, 4, 5]);
+        assert_eq!(bundle_ids(&get(url).await["bundles"]), [3, 4, 5]);
         let first = get(&format!("{url}&limit=1")).await;
-        assert_eq!(ids(&first["bundles"]), [3]);
+        assert_eq!(bundle_ids(&first["bundles"]), [3]);
         let cursor = first["nextCursor"].as_str().unwrap();
         let next = get(&format!("{url}&cursor={cursor}")).await;
-        assert_eq!(ids(&next["bundles"]), [4, 5]);
+        assert_eq!(bundle_ids(&next["bundles"]), [4, 5]);
         assert!(next["nextCursor"].is_null());
-        assert_eq!(ids(&get(&format!("{url}&file=2")).await["bundles"]), [4]);
+        assert_eq!(
+            bundle_ids(&get(&format!("{url}&file=2")).await["bundles"]),
+            [4]
+        );
+    }
+
+    #[sqlx::test(fixtures("bundle_ui"))]
+    async fn bundle_filters_page_in_release_order_and_match_mcp(pool: sqlx::PgPool) {
+        if !binaries_available_for_tests() {
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let router = build_router(mcp_test_state(&pool, &temp).await);
+        let get = |uri: &str| request_json(&router, Request::get(uri).body(Body::empty()).unwrap());
+        let hash = "a".repeat(64);
+
+        // Page across a path tie and then backfilled releases with higher IDs.
+        for (filter, expected) in [
+            ("version=1".to_owned(), vec![3, 4, 6, 5]),
+            ("path=a%25_.ab".to_owned(), vec![3, 4, 5, 2, 1]),
+            ("file=1&path=a%25_.ab".to_owned(), vec![3, 5, 2, 1]),
+            (format!("hash={hash}&path=a%25_.ab"), vec![3, 5, 2, 1]),
+            (
+                format!("version=1&hash={hash}&file=1&path=a%25_.ab"),
+                vec![3, 5],
+            ),
+            (format!("hash={hash}&file=2"), vec![]),
+            ("version=3&file=2".to_owned(), vec![]),
+        ] {
+            let url = format!("/api/v1/bundle?{filter}&limit=1");
+            let mut page = get(&url).await;
+            let mut ids = bundle_ids(&page["bundles"]);
+            assert_eq!(ids.len(), expected.len().min(1), "{filter}");
+            while let Some(cursor) = page["nextCursor"].as_str() {
+                assert!(ids.len() < expected.len(), "{filter}");
+                page = get(&format!("{url}&cursor={cursor}")).await;
+                let next = bundle_ids(&page["bundles"]);
+                assert_eq!(next.len(), 1, "{filter}");
+                ids.extend(next);
+            }
+            assert_eq!(ids, expected, "{filter}");
+        }
+
+        let args = json!({"path": "a%_.ab", "hash": hash, "limit": 2});
+        let mcp = mcp_call_json(&mcp_call(&router, "search_bundles", args).await);
+        let rest = get(&format!("/api/v1/bundle?path=a%25_.ab&hash={hash}&limit=2")).await;
+        assert_eq!(mcp["results"], rest["bundles"]);
+        assert_eq!(mcp["truncated"], true);
     }
 
     #[sqlx::test]

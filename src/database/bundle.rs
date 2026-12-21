@@ -14,6 +14,37 @@ pub struct BundleFilter {
     pub version: Option<i32>,
 }
 
+const fn cursor_parts(after: Option<(i32, &str, i32)>) -> (Option<i32>, Option<&str>, Option<i32>) {
+    match after {
+        Some((version, path, id)) => (Some(version), Some(path), Some(id)),
+        None => (None, None, None),
+    }
+}
+
+// Each strategy selects one page of bundle IDs. Share the detail joins and
+// final ordering while keeping every complete query a literal for SQLx.
+macro_rules! bundle_page {
+    ($db:expr, $ids:literal, $($arg:expr),+ $(,)?) => {
+        query_as!(
+            BundleDetails,
+            r#"
+            SELECT b.id, b.path, b.file AS file_id, b.version AS version_id,
+                   f.hash AS file_hash, f.size AS file_size, v.client AS version_client,
+                   v.res AS version_res, v.is_ready AS version_is_ready
+            FROM ("# + $ids + r#") page
+            JOIN bundles b ON b.id = page.id
+            JOIN versions v ON v.id = b.version
+            JOIN files f ON f.id = b.file
+            ORDER BY v.res COLLATE "C" DESC, b.path, b.id
+            "#,
+            $($arg),+
+        )
+        .fetch_all($db.pool())
+        .await
+        .map_err(|err| AppError::ExternalService(err.into()))
+    };
+}
+
 impl Database {
     pub async fn create_bundle(&self, bundle: BundleRow) -> AppResult<i32> {
         let row = query!(
@@ -103,103 +134,145 @@ WHERE
         Ok(rows)
     }
 
-    /// One page of the bundle filter query, deterministically ordered by
-    /// newest resource version, then by path and bundle ID ascending.
-    /// `after` identifies the previous page's last bundle by version ID,
-    /// path and bundle ID. Look up the cursor version's resource name for the bound.
-    /// The cursor version seeks past its last (path, id). Once the requested
-    /// bundle IDs are collected, older versions need no bundle lookup.
+    /// Newest release first, then path and bundle ID ascending. `after` is the
+    /// last (version ID, path, bundle ID) returned for the same filter. REST
+    /// and MCP request an extra row to detect whether another page exists.
     pub async fn query_bundles_with_details_page(
         &self,
         query: &BundleFilter,
         after: Option<(i32, &str, i32)>,
         limit: i64,
     ) -> AppResult<Vec<BundleDetails>> {
-        // The search palette only needs the first few matches in one version.
-        // Page on the covering (version, path, id) index before loading details.
-        if let (Some(version), Some(path)) = (query.version, &query.path)
-            && query.file.is_none()
-            && query.hash.is_none()
-            && after.is_none()
-        {
-            return query_as!(
-                BundleDetails,
-                r#"
-                SELECT b.id, b.path, b.file AS file_id, b.version AS version_id,
-                       f.hash AS file_hash, f.size AS file_size, v.client AS version_client,
-                       v.res AS version_res, v.is_ready AS version_is_ready
-                FROM (
-                    SELECT id FROM bundles
-                    WHERE version = $1 AND path LIKE '%' || $2 || '%'
-                    ORDER BY path, id LIMIT $3
-                ) page
-                JOIN bundles b ON b.id = page.id
-                JOIN versions v ON v.id = b.version
-                JOIN files f ON f.id = b.file
-                ORDER BY b.path, b.id
-                "#,
-                version,
-                path,
-                limit
-            )
-            .fetch_all(self.pool())
-            .await
-            .map_err(|err| AppError::ExternalService(err.into()));
+        if query.file.is_some() || query.hash.is_some() {
+            return self.bundle_page_by_file(query, after, limit).await;
         }
 
-        let (after_version, after_path, after_id) = match after {
-            Some((version, path, id)) => (Some(version), Some(path), Some(id)),
-            None => (None, None, None),
-        };
-        query_as!(
-            BundleDetails,
+        let path = query.path.as_deref();
+        if let Some(version) = query.version {
+            let position = after.map(|(_, path, id)| (path, id));
+            return self
+                .bundle_page_in_version(version, path, position, limit)
+                .await;
+        }
+        self.bundle_page_across_versions(path, after, limit).await
+    }
+
+    async fn bundle_page_in_version(
+        &self,
+        version: i32,
+        path: Option<&str>,
+        after: Option<(&str, i32)>,
+        limit: i64,
+    ) -> AppResult<Vec<BundleDetails>> {
+        // Keep the tuple bound unconditional on continuations so even a generic
+        // plan can seek into (version, path, id) instead of rescanning the prefix.
+        if let Some((after_path, after_id)) = after {
+            return bundle_page!(
+                self,
+                "SELECT id FROM bundles
+                 WHERE version = $1 AND ($2::varchar IS NULL OR path LIKE '%' || $2 || '%')
+                   AND (path, id) > ($3, $4)
+                 ORDER BY path, id LIMIT $5",
+                version,
+                path,
+                after_path,
+                after_id,
+                limit
+            );
+        }
+
+        bundle_page!(
+            self,
+            "SELECT id FROM bundles
+             WHERE version = $1 AND ($2::varchar IS NULL OR path LIKE '%' || $2 || '%')
+             ORDER BY path, id LIMIT $3",
+            version,
+            path,
+            limit
+        )
+    }
+
+    // Walk releases in resource-name order, including backfills. PostgreSQL
+    // expands the SELECT-list unnest after ORDER BY and before LIMIT, so the
+    // server stops looking up bundles once the page is full.
+    async fn bundle_page_across_versions(
+        &self,
+        path: Option<&str>,
+        after: Option<(i32, &str, i32)>,
+        limit: i64,
+    ) -> AppResult<Vec<BundleDetails>> {
+        let (after_version, after_path, after_id) = cursor_parts(after);
+        bundle_page!(
+            self,
             r#"
-WITH filter_file AS (
-    SELECT id FROM files WHERE hash = $2::bpchar AND ($3::int IS NULL OR id = $3)
-    UNION ALL
-    SELECT id FROM files WHERE $2 IS NULL AND id = $3
-), matches AS NOT MATERIALIZED (
-    SELECT id, version, path FROM bundles
-    WHERE ($1::varchar IS NULL OR path LIKE CONCAT('%', $1, '%'))
-      AND (($2 IS NULL AND $3 IS NULL) OR file = (SELECT id FROM filter_file))
-), page AS MATERIALIZED (
-    -- PostgreSQL expands a SELECT-list unnest after ORDER BY and before LIMIT.
-    -- Each release supplies its IDs in (path, id) order until the page is full.
-    SELECT v.client, v.res, v.is_ready,
-           unnest(CASE WHEN v.id = $5::int THEN ARRAY(
-               SELECT id FROM matches WHERE version = v.id AND (path, id) > ($6, $7)
-               ORDER BY path, id LIMIT $8
-           ) ELSE ARRAY(
-               SELECT id FROM matches WHERE version = v.id
-               ORDER BY path, id LIMIT $8
-           ) END) AS bundle_id
-    FROM versions v
-    WHERE (($2 IS NULL AND $3 IS NULL) OR EXISTS (SELECT 1 FROM filter_file))
-      AND ($4::int IS NULL OR v.id = $4)
-      AND ($5 IS NULL OR v.res COLLATE "C" <= (SELECT res FROM versions WHERE id = $5))
-    ORDER BY v.res COLLATE "C" DESC
-    LIMIT $8
-)
-SELECT b.id, b.path, b.file AS file_id, b.version AS version_id,
-       f.hash AS file_hash, f.size AS file_size, p.client AS "version_client!",
-       p.res AS "version_res!", p.is_ready AS "version_is_ready!"
-FROM page p
-JOIN bundles b ON b.id = p.bundle_id
-JOIN files f ON f.id = b.file
-ORDER BY p.res COLLATE "C" DESC, b.path, b.id
+            WITH matches AS NOT MATERIALIZED (
+                SELECT id, version, path FROM bundles
+                WHERE $1::varchar IS NULL OR path LIKE '%' || $1 || '%'
+            )
+            SELECT unnest(CASE WHEN v.id = $2::int THEN ARRAY(
+                SELECT id FROM matches WHERE version = v.id AND (path, id) > ($3, $4)
+                ORDER BY path, id LIMIT $5
+            ) ELSE ARRAY(
+                SELECT id FROM matches WHERE version = v.id
+                ORDER BY path, id LIMIT $5
+            ) END) AS id
+            FROM versions v
+            WHERE $2 IS NULL OR v.res COLLATE "C" <= (SELECT res FROM versions WHERE id = $2)
+            ORDER BY v.res COLLATE "C" DESC
+            LIMIT $5
             "#,
-            query.path,
+            path,
+            after_version,
+            after_path,
+            after_id,
+            limit
+        )
+    }
+
+    // A hash and an ID must identify the same file. Skip the release walk
+    // when neither lookup finds a matching file.
+    async fn bundle_page_by_file(
+        &self,
+        query: &BundleFilter,
+        after: Option<(i32, &str, i32)>,
+        limit: i64,
+    ) -> AppResult<Vec<BundleDetails>> {
+        let (after_version, after_path, after_id) = cursor_parts(after);
+        bundle_page!(
+            self,
+            r#"
+            WITH target AS (
+                SELECT id FROM files WHERE hash = $1::bpchar AND ($2::int IS NULL OR id = $2)
+                UNION ALL
+                SELECT id FROM files WHERE $1 IS NULL AND id = $2
+            ), matches AS NOT MATERIALIZED (
+                SELECT id, version, path FROM bundles
+                WHERE file = (SELECT id FROM target)
+                  AND ($3::varchar IS NULL OR path LIKE '%' || $3 || '%')
+            )
+            SELECT unnest(CASE WHEN v.id = $5::int THEN ARRAY(
+                SELECT id FROM matches WHERE version = v.id AND (path, id) > ($6, $7)
+                ORDER BY path, id LIMIT $8
+            ) ELSE ARRAY(
+                SELECT id FROM matches WHERE version = v.id
+                ORDER BY path, id LIMIT $8
+            ) END) AS id
+            FROM versions v
+            WHERE EXISTS (SELECT FROM target)
+              AND ($4::int IS NULL OR v.id = $4)
+              AND ($5 IS NULL OR v.res COLLATE "C" <= (SELECT res FROM versions WHERE id = $5))
+            ORDER BY v.res COLLATE "C" DESC
+            LIMIT $8
+            "#,
             query.hash,
             query.file,
+            query.path,
             query.version,
             after_version,
             after_path,
             after_id,
             limit
         )
-        .fetch_all(self.pool())
-        .await
-        .map_err(|err| AppError::ExternalService(err.into()))
     }
 
     pub async fn query_bundles_by_version_id(

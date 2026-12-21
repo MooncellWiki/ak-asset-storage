@@ -1,0 +1,128 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT b.id, b.path, b.file AS file_id, b.version AS version_id,\n                   f.hash AS file_hash, f.size AS file_size, v.client AS version_client,\n                   v.res AS version_res, v.is_ready AS version_is_ready\n            FROM (\n            WITH matches AS NOT MATERIALIZED (\n                SELECT id, version, path FROM bundles\n                WHERE $1::varchar IS NULL OR path LIKE '%' || $1 || '%'\n            )\n            SELECT unnest(CASE WHEN v.id = $2::int THEN ARRAY(\n                SELECT id FROM matches WHERE version = v.id AND (path, id) > ($3, $4)\n                ORDER BY path, id LIMIT $5\n            ) ELSE ARRAY(\n                SELECT id FROM matches WHERE version = v.id\n                ORDER BY path, id LIMIT $5\n            ) END) AS id\n            FROM versions v\n            WHERE $2 IS NULL OR v.res COLLATE \"C\" <= (SELECT res FROM versions WHERE id = $2)\n            ORDER BY v.res COLLATE \"C\" DESC\n            LIMIT $5\n            ) page\n            JOIN bundles b ON b.id = page.id\n            JOIN versions v ON v.id = b.version\n            JOIN files f ON f.id = b.file\n            ORDER BY v.res COLLATE \"C\" DESC, b.path, b.id\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "bundles",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "path",
+        "type_info": "Varchar",
+        "origin": {
+          "Table": {
+            "table": "bundles",
+            "name": "path"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "file_id",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "bundles",
+            "name": "file"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "version_id",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "bundles",
+            "name": "version"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "file_hash",
+        "type_info": "Bpchar",
+        "origin": {
+          "Table": {
+            "table": "files",
+            "name": "hash"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "file_size",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "files",
+            "name": "size"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "version_client",
+        "type_info": "Varchar",
+        "origin": {
+          "Table": {
+            "table": "versions",
+            "name": "client"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "version_res",
+        "type_info": "Varchar",
+        "origin": {
+          "Table": {
+            "table": "versions",
+            "name": "res"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "version_is_ready",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "versions",
+            "name": "is_ready"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Varchar",
+        "Int4",
+        "Text",
+        "Int4",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "3114ba81a61718566e09c519061e9ece0e5cbaacee039d7f2b9164f79b86d4e0"
+}
