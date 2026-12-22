@@ -80,7 +80,7 @@ enable = false
 [torappu]
 token = "your-torappu-token-here"  # 手动触发解包接口令牌，或通过 TORAPPU_TOKEN 注入
 asset_base_path = "/assets"
-# 允许同时执行的文件搜索上限（REST + MCP 共用），超出时直接返回 503 避免堆积
+# 文件搜索并发上限（REST 与 MCP 共用）。超出时 REST 返回 429，MCP 返回可重试错误。
 search_concurrency = 4
 
 # 基于 plocate 的文件搜索索引配置（官方 Docker 镜像已预装 plocate）

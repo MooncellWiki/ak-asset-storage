@@ -866,7 +866,14 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Search busy or index preparing */
+            /** @description Too many concurrent searches */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Search index not ready */
             503: {
                 headers: {
                     [name: string]: unknown;

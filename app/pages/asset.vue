@@ -194,7 +194,11 @@ import {
   parentPath,
 } from "~/common/utils";
 import AsIcon from "~/components/AsIcon.vue";
-import { entryIcon, sortEntries } from "~/components/files/entries";
+import {
+  entryIcon,
+  fileSearchNotice,
+  sortEntries,
+} from "~/components/files/entries";
 import FileGrid from "~/components/files/FileGrid.vue";
 import FilePreview from "~/components/files/FilePreview.vue";
 import FileTable from "~/components/files/FileTable.vue";
@@ -432,9 +436,7 @@ watch([q, root], async ([text, r]) => {
     if (data) results.value = { list: data.results, truncated: data.truncated };
     else
       searchError.value =
-        response.status === 503
-          ? "搜索索引正在准备中，请稍后再试"
-          : "搜索失败，请稍后再试";
+        fileSearchNotice(response.status) ?? "搜索失败，请稍后再试";
   } catch {
     if (seq === searchSeq) searchError.value = "无法连接到搜索服务";
   }

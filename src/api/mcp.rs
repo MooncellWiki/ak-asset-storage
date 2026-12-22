@@ -461,11 +461,12 @@ fn mcp_error(error: &AppError) -> ErrorData {
     match error {
         // Rejected input is safe to echo back and recoverable.
         AppError::InvalidInput(message) => bad_request(message.clone()),
-        // Transient conditions (search budget exhausted, index not built yet)
-        // are retryable; a distinct code in the JSON-RPC server-error range
-        // lets clients back off and retry instead of treating the call as
-        // permanently failed. Database and upstream failures
-        // (`ExternalService`) are not retry hints and fall through below.
+        // Both cases are retryable. Expected rejections stay below Sentry's
+        // WARN threshold, as they do for HTTP 429.
+        AppError::RateLimited(message) => {
+            tracing::info!(reason = %message, "MCP tool rate limited");
+            ErrorData::new(ErrorCode(-32003), *message, None)
+        }
         AppError::Unavailable(message) => {
             warn!(reason = %message, "MCP tool temporarily unavailable");
             ErrorData::new(ErrorCode(-32003), message.clone(), None)
@@ -1173,11 +1174,13 @@ mod tests {
 
     #[test]
     fn mcp_error_only_marks_transient_conditions_retryable() {
-        let busy = mcp_error(&AppError::Unavailable(
-            "search capacity is busy".to_string(),
-        ));
+        let busy = mcp_error(&AppError::RateLimited("search capacity is busy"));
         assert_eq!(busy.code, ErrorCode(-32003));
         assert_eq!(busy.message, "search capacity is busy");
+
+        let unavailable = mcp_error(&AppError::Unavailable("index not ready".into()));
+        assert_eq!(unavailable.code, ErrorCode(-32003));
+        assert_eq!(unavailable.message, "index not ready");
 
         // Database/upstream failures are `ExternalService`; they must keep
         // the fixed internal-error reply, not the retryable search hint.

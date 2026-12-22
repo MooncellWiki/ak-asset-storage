@@ -406,7 +406,8 @@ pub async fn list_story_resources(
     responses(
         (status = 200, description = "Matching entries; narrow the query when truncated", body = crate::external::types::AssetSearchResults),
         (status = 400, description = "Invalid query or limit"),
-        (status = 503, description = "Search busy or index preparing")
+        (status = 429, description = "Too many concurrent searches"),
+        (status = 503, description = "Search index not ready")
     )
 )]
 pub async fn search_assets_by_path(

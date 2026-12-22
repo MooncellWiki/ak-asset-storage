@@ -213,9 +213,8 @@ pub struct TorappuConfig {
     pub github: Option<GithubConfig>,
     #[serde(default)]
     pub plocate: PlocateConfig,
-    /// Maximum search requests (REST and MCP combined)
-    /// executing at once; excess requests fail fast with 503 instead of
-    /// queueing.
+    /// Maximum concurrent searches across REST and MCP. Excess requests
+    /// fail immediately with HTTP 429 or a retryable MCP error.
     #[serde(default = "default_search_concurrency")]
     pub search_concurrency: usize,
 }
