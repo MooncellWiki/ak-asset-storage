@@ -15,9 +15,12 @@ pub enum AppError {
     #[error("Job {0} is already running")]
     JobAlreadyRunning(String),
 
-    /// A transient condition (search capacity exhausted, index not built
-    /// yet) the caller should back off from and retry. The message is fixed
-    /// text written by us, so it is safe to echo back.
+    /// An expected rejection when the request exceeds a concurrency limit.
+    #[error("Too many requests: {0}")]
+    RateLimited(&'static str),
+
+    /// A transient service condition such as an index still being built.
+    /// The message is fixed text written by us, so it is safe to echo back.
     #[error("Temporarily unavailable: {0}")]
     Unavailable(String),
 }

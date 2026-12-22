@@ -5,7 +5,7 @@ use crate::{
     external::{kubernetes::KubernetesClient, plocate::PlocateIndex, torappu::TorappuClient},
 };
 use std::{path::PathBuf, sync::Arc};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError};
 use tracing::{info, warn};
 
 #[derive(Debug, Clone)]
@@ -38,12 +38,18 @@ impl SearchGate {
         }
     }
 
-    /// Fails with `AppError::Unavailable` (503 at the REST layer, a
+    /// Fails with `AppError::RateLimited` (429 at the REST layer, a
     /// retryable error over MCP) when all permits are taken.
     pub fn try_acquire(&self) -> AppResult<OwnedSemaphorePermit> {
-        self.permits.clone().try_acquire_owned().map_err(|_| {
-            AppError::Unavailable("search capacity is busy; retry shortly".to_string())
-        })
+        self.permits
+            .clone()
+            .try_acquire_owned()
+            .map_err(|err| match err {
+                TryAcquireError::NoPermits => {
+                    AppError::RateLimited("search capacity is busy; retry shortly")
+                }
+                TryAcquireError::Closed => AppError::Application(err.into()),
+            })
     }
 }
 
@@ -92,7 +98,7 @@ mod tests {
         let first = gate.try_acquire().expect("first permit");
         let second = gate.try_acquire().expect("second permit");
         let err = gate.try_acquire().unwrap_err();
-        assert!(matches!(err, AppError::Unavailable(_)), "{err:?}");
+        assert!(matches!(err, AppError::RateLimited(_)), "{err:?}");
         drop(first);
         assert!(gate.try_acquire().is_ok(), "dropped permit is reusable");
         drop(second);

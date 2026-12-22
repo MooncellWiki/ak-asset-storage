@@ -18,6 +18,8 @@ pub enum WebError {
     BadRequest(String),
     #[error("Conflict: {0}")]
     Conflict(&'static str),
+    #[error("Too Many Requests: {0}")]
+    TooManyRequests(&'static str),
 }
 
 #[derive(Debug, Serialize)]
@@ -45,6 +47,7 @@ impl From<AppError> for WebError {
             err @ AppError::Application(..) => Self::CustomApiError(err),
             err @ AppError::ExternalService(..) => Self::ServiceUnavailable(err.into()),
             AppError::Unavailable(message) => Self::Unavailable(message),
+            AppError::RateLimited(message) => Self::TooManyRequests(message),
             AppError::InvalidInput(message) => Self::BadRequest(message),
             AppError::JobAlreadyRunning(_) => {
                 Self::Conflict("An extraction job is already running")
@@ -62,6 +65,7 @@ impl IntoResponse for WebError {
             Self::Unauthorized(..) => StatusCode::UNAUTHORIZED,
             Self::BadRequest(..) => StatusCode::BAD_REQUEST,
             Self::Conflict(..) => StatusCode::CONFLICT,
+            Self::TooManyRequests(..) => StatusCode::TOO_MANY_REQUESTS,
         };
         if status.is_server_error() {
             tracing::error!(status = status.as_u16(), error.msg = %self, error.details = ?self, "controller_error");
@@ -78,6 +82,7 @@ pub type WebResult<T> = std::result::Result<T, WebError>;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::state::SearchGate;
     use std::sync::mpsc;
     use tracing::{Event, Level};
     use tracing_subscriber::{Layer, Registry, layer::Context, prelude::*};
@@ -92,6 +97,8 @@ mod tests {
 
     #[test]
     fn only_server_errors_are_logged_as_errors() {
+        let gate = SearchGate::new(1);
+        let _permit = gate.try_acquire().unwrap();
         let (tx, rx) = mpsc::channel();
         let subscriber = tracing_subscriber::registry().with(LogLevels(tx));
         let _guard = tracing::subscriber::set_default(subscriber);
@@ -113,6 +120,11 @@ mod tests {
                 Level::INFO,
             ),
             (
+                gate.try_acquire().unwrap_err().into(),
+                StatusCode::TOO_MANY_REQUESTS,
+                Level::INFO,
+            ),
+            (
                 AppError::Application(anyhow::anyhow!("internal")).into(),
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Level::ERROR,
@@ -123,7 +135,7 @@ mod tests {
                 Level::ERROR,
             ),
             (
-                AppError::Unavailable("busy".into()).into(),
+                AppError::Unavailable("index not ready".into()).into(),
                 StatusCode::SERVICE_UNAVAILABLE,
                 Level::ERROR,
             ),

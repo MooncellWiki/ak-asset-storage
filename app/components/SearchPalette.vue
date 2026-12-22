@@ -204,7 +204,7 @@ import {
 } from "~/common/utils";
 import { diffLink, useVersions } from "~/common/versions";
 import AsIcon from "./AsIcon.vue";
-import { entryIcon } from "./files/entries";
+import { entryIcon, fileSearchNotice } from "./files/entries";
 import type { IconName } from "./AsIcon.vue";
 import type { RouteLocationRaw } from "vue-router";
 
@@ -346,12 +346,11 @@ async function searchFiles(q: string, prefix: string, limit: number) {
   const { data, response } = await client.GET("/api/v1/files", {
     params: { query: { path: q, prefix, limit } },
   });
-  if (!data) {
-    if (response.status === 503)
-      notice.value = "搜索索引正在准备中，请稍后再试";
-    return { items: [] as Item[], truncated: false };
-  }
-  return { items: data.results.map(fileItem), truncated: data.truncated };
+  return {
+    items: data?.results.map(fileItem) ?? [],
+    truncated: data?.truncated ?? false,
+    notice: fileSearchNotice(response.status),
+  };
 }
 
 async function searchManifest(q: string): Promise<Item[]> {
@@ -428,6 +427,9 @@ function search(q: string, mine: number) {
       searchFiles(q, "raw/", 6),
       searchFiles(q, "gamedata/latest/", 4),
     ]).then(([raw, gamedata]) => {
+      if (mine !== seq) return;
+      const fileNotice = raw.notice ?? gamedata.notice;
+      if (fileNotice) notice.value = fileNotice;
       result.files = {
         key: "files",
         label: "文件",

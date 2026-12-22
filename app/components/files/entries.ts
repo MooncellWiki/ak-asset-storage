@@ -4,6 +4,12 @@ import type { components } from "~/common/schema";
 
 export type AssetEntry = components["schemas"]["AssetEntry"];
 
+export function fileSearchNotice(status: number): string | undefined {
+  if (status === 429) return "文件搜索繁忙，请稍后再试";
+  if (status === 503) return "搜索索引正在准备中，请稍后再试";
+  return undefined;
+}
+
 export function entryIcon(e: { name: string; is_dir: boolean }): IconName {
   if (e.is_dir) return "folder";
   switch (fileKind(e.name)) {
