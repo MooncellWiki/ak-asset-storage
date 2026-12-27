@@ -307,13 +307,19 @@ pub fn validate_path(path: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub fn file_url(base: &str, path: &str) -> anyhow::Result<Url> {
-    validate_path(path)?;
-    let mut url = Url::parse(base).context("invalid launcher CDN base URL")?;
+/// Upstream may move to any CDN host, so only the URL itself is checked.
+pub fn http_url(value: &str) -> anyhow::Result<Url> {
+    let url = Url::parse(value).context("invalid launcher CDN URL")?;
     ensure!(
         matches!(url.scheme(), "http" | "https") && url.host_str().is_some(),
         "invalid launcher URL scheme"
     );
+    Ok(url)
+}
+
+pub fn file_url(base: &str, path: &str) -> anyhow::Result<Url> {
+    validate_path(path)?;
+    let mut url = http_url(base)?;
     url.set_query(None);
     url.set_fragment(None);
     url.path_segments_mut()

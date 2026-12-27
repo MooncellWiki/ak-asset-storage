@@ -1,0 +1,32 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE launcher_releases SET file_path = $4, backup_file_path = coalesce($5, backup_file_path)\n             WHERE region = $1 AND package_version = $2 AND manifest_md5 = $3\n                AND (file_path, backup_file_path) IS DISTINCT FROM ($4, coalesce($5, backup_file_path))\n             RETURNING id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "launcher_releases",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "d3163eee4771934042887e2aeec4eb6bd8ae8c84fcb89caa996bc830d040bb17"
+}

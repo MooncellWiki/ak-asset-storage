@@ -216,6 +216,14 @@ async fn regional_publications_share_content_but_keep_their_own_manifests(pool: 
         r#"{"path":"file","size":9,"md5":"25f9e794323b453885f5181f1b624d0b"}"#,
     )
     .await;
+    // Only one side is archived: MD5 and CRC64 of equal bytes never match.
+    for (from, to) in [(cn, ids[0]), (ids[0], cn)] {
+        let page = db.launcher_diff(from, to, "", 10).await.unwrap();
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0].change, "unknown");
+        let files = db.launcher_diff_files(from, to).await.unwrap();
+        assert_eq!(files[0].change, "unknown");
+    }
     let cn_job = db.claim_launcher_blob(60).await.unwrap().unwrap();
     cn_job.complete(&sha256::digest("123456789")).await.unwrap();
     assert!(
@@ -227,6 +235,97 @@ async fn regional_publications_share_content_but_keep_their_own_manifests(pool: 
     let files = db.launcher_diff_files(cn, ids[0]).await.unwrap();
     assert_eq!(files[0].change, "unchanged");
     assert!(files[0].old_md5.is_some() && files[0].new_crc64.is_some());
+
+    // A different size is a change whatever the checksums are.
+    let resized = import(
+        &db,
+        "44.0.0",
+        r#"{"path":"file","size":8,"md5":"25d55ad283aa400af464c76d713c07ad"}"#,
+    )
+    .await;
+    let files = db.launcher_diff_files(resized, ids[0]).await.unwrap();
+    assert_eq!(files[0].change, "modified");
+    // So is different content, once both sides are archived.
+    let other = import(
+        &db,
+        "45.0.0",
+        r#"{"path":"file","size":9,"md5":"6ebe76c9fb411be97b3b0d48b791a7c9"}"#,
+    )
+    .await;
+    while let Some(job) = db.claim_launcher_blob(60).await.unwrap() {
+        job.complete(&sha256::digest("987654321")).await.unwrap();
+    }
+    let files = db.launcher_diff_files(other, ids[0]).await.unwrap();
+    assert_eq!(files[0].change, "modified");
+}
+
+#[sqlx::test]
+async fn a_known_release_follows_its_cdn_and_retries_failed_files(pool: PgPool) {
+    use ak_asset_storage::{config::LauncherRegion::Jp, database::launcher::LauncherImport};
+    let db = database(&pool).await;
+    let entry = |path: &str, crc: &str| LauncherEntry {
+        path: path.into(),
+        checksum: format!("crc64:{crc}"),
+        size: 9,
+    };
+    let entries = [entry("archived", "1"), entry("failed", "2")];
+    let release = LauncherImport {
+        region: Jp,
+        package_version: "43.0.0",
+        game_version: "43.0.0",
+        file_path: "https://old.example/game",
+        backup_file_path: None,
+        manifest_md5: &"a".repeat(32),
+        raw_manifest: b"manifest",
+        entries: &entries,
+    };
+    let id = db.import_regional_release(&release).await.unwrap();
+    while let Some(job) = db.claim_launcher_blob(60).await.unwrap() {
+        if job.checksum == entries[0].checksum {
+            job.complete(&"b".repeat(64)).await.unwrap();
+        } else {
+            job.fail("CDN gone", 3600, 0).await.unwrap();
+        }
+    }
+    let state = async || {
+        let file = listed_file(&db, id, "failed").await;
+        (file.attempts, file.retries_exhausted)
+    };
+
+    // The same addresses change nothing, so every poll cannot reset retries.
+    assert!(!db.update_launcher_sources(&release).await.unwrap());
+    assert_eq!(state().await, (1, true));
+
+    let moved = LauncherImport {
+        file_path: "https://new.example/game",
+        backup_file_path: Some("https://backup.example/game"),
+        ..release
+    };
+    assert!(db.update_launcher_sources(&moved).await.unwrap());
+    assert_eq!(state().await, (0, false));
+    let archived = listed_file(&db, id, "archived").await;
+    assert_eq!(archived.sha256.as_deref(), Some("b".repeat(64).as_str()));
+    let job = db.claim_launcher_blob(60).await.unwrap().unwrap();
+    let sources: Vec<_> = job
+        .sources()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|source| source.file_path)
+        .collect();
+    assert_eq!(
+        sources,
+        ["https://new.example/game", "https://backup.example/game"]
+    );
+    assert!(db.claim_launcher_blob(60).await.unwrap().is_none());
+
+    // A backup missing from one response keeps the known one.
+    let without_backup = LauncherImport {
+        backup_file_path: None,
+        ..moved
+    };
+    assert!(!db.update_launcher_sources(&without_backup).await.unwrap());
+    assert_eq!(job.sources().await.unwrap().len(), 2);
 }
 
 #[sqlx::test]
@@ -516,7 +615,7 @@ mod archival {
     use aes::cipher::{BlockModeEncrypt, KeyIvInit, block_padding::Pkcs7};
     use ak_asset_storage::{
         api::{AppState, build_router},
-        config::{AppSettings, S3Config},
+        config::{AppSettings, LauncherRegion, S3Config},
         external::{launcher::LauncherClient, s3::S3Storage},
         service::launcher_archive::LauncherArchiveService,
     };
@@ -536,7 +635,7 @@ mod archival {
         collections::HashMap,
         sync::{
             Arc, Mutex,
-            atomic::{AtomicBool, Ordering},
+            atomic::{AtomicBool, AtomicUsize, Ordering},
         },
         time::Duration,
     };
@@ -765,8 +864,9 @@ mod archival {
             S3Storage::new(&storage_config()).unwrap(),
         )
         .unwrap();
-        service.discover().await.unwrap();
-        service.discover().await.unwrap();
+        for region in [Cn, Tw, Cn, Tw] {
+            service.discover(region).await.unwrap();
+        }
         assert_eq!(state.requests.lock().unwrap()["shared/game_files"], 2);
         let mut ids = Vec::new();
         for region in config.regions {
@@ -793,6 +893,80 @@ mod archival {
     }
 
     #[sqlx::test]
+    async fn an_unresponsive_region_does_not_delay_the_others(pool: PgPool) {
+        use ak_asset_storage::config::LauncherRegion::{Cn, Tw};
+
+        let db = database(&pool).await;
+        let old = encrypt(OLD);
+        let new = encrypt(NEW);
+        let state = Arc::new(Upstream {
+            latest: Mutex::new(serde_json::Value::Null),
+            files: HashMap::from([
+                ("old/game_files".into(), old.clone()),
+                ("new/game_files".into(), new.clone()),
+            ]),
+            requests: Mutex::new(HashMap::new()),
+            corrupt: AtomicBool::new(false),
+            stall: AtomicBool::new(false),
+        });
+        let cn_requests = Arc::new(AtomicUsize::new(0));
+        let hang = {
+            let cn_requests = cn_requests.clone();
+            move || {
+                cn_requests.fetch_add(1, Ordering::SeqCst);
+                std::future::pending::<StatusCode>()
+            }
+        };
+        let (base, upstream) = serve(
+            Router::new()
+                .route("/cn", post(hang))
+                .route("/tw", post(latest))
+                .route("/{*path}", get(file))
+                .with_state(state.clone()),
+        )
+        .await;
+        *state.latest.lock().unwrap() = publication(&base, "78.0.0", "old", &old);
+        let config = LauncherConfig {
+            regions: vec![Cn, Tw],
+            latest_url: format!("{base}/cn"),
+            tw_latest_url: format!("{base}/tw"),
+            ..LauncherConfig::default()
+        };
+        let service = LauncherArchiveService::new(
+            &config,
+            db.clone(),
+            S3Storage::new(&storage_config()).unwrap(),
+        )
+        .unwrap();
+        let mut worker = JoinSet::new();
+        worker.spawn(async move {
+            ak_asset_storage::worker::launcher::run(&service, Duration::from_millis(50)).await;
+        });
+        let releases = async |count: usize| {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while db
+                    .list_regional_releases(Some(Tw), None, false, 10)
+                    .await
+                    .unwrap()
+                    .len()
+                    < count
+                {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("TW should keep polling while CN hangs");
+        };
+        releases(1).await;
+        // Published after the first round, so only a later poll can find it.
+        *state.latest.lock().unwrap() = publication(&base, "79.0.0", "new", &new);
+        releases(2).await;
+        assert_eq!(cn_requests.load(Ordering::SeqCst), 1);
+        worker.shutdown().await;
+        upstream.abort();
+    }
+
+    #[sqlx::test]
     #[ignore = "reads the live GRYPHLINK TW manifest and small client files"]
     async fn validates_live_tw_manifest(pool: PgPool) {
         use ak_asset_storage::config::LauncherRegion::Tw;
@@ -808,7 +982,7 @@ mod archival {
             S3Storage::new(&storage_config()).unwrap(),
         )
         .unwrap();
-        service.discover().await.unwrap();
+        service.discover(Tw).await.unwrap();
         let page = db.list_launcher_releases(None, false, 2).await.unwrap();
         assert_eq!(page.len(), 1);
         let release = &page[0];
@@ -1116,8 +1290,8 @@ mod archival {
             max_retries: 3,
             claim_lease_seconds: 2,
         };
-        service.discover().await.unwrap();
-        service.discover().await.unwrap();
+        service.discover(LauncherRegion::Cn).await.unwrap();
+        service.discover(LauncherRegion::Cn).await.unwrap();
         assert!(
             db.query_versions().await.unwrap().is_empty(),
             "PC discovery must not create Android versions"
@@ -1135,7 +1309,7 @@ mod archival {
         );
         *upstream.latest.lock().unwrap() = publication(&base, "79.0.0", "new", &new_ciphertext);
         upstream.corrupt.store(true, Ordering::SeqCst);
-        service.discover().await.unwrap();
+        service.discover(LauncherRegion::Cn).await.unwrap();
         let new = db.list_launcher_releases(None, false, 100).await.unwrap()[0].id;
         assert_eq!(db.launcher_diff(old, new, "", 100).await.unwrap().len(), 5);
         service.archive_pending().await.unwrap();
@@ -1163,7 +1337,7 @@ mod archival {
         .await
         .unwrap();
         *upstream.latest.lock().unwrap() = publication(&base, "80.0.0", "next", &next_ciphertext);
-        service.discover().await.unwrap();
+        service.discover(LauncherRegion::Cn).await.unwrap();
         assert_eq!(
             db.list_launcher_releases(None, false, 100)
                 .await
@@ -1342,7 +1516,7 @@ mod archival {
             S3Storage::new(&storage_config()).unwrap(),
         )
         .unwrap();
-        service.discover().await.unwrap();
+        service.discover(LauncherRegion::Cn).await.unwrap();
         for region in config.regions {
             let releases = db
                 .list_regional_releases(Some(region), None, false, 2)

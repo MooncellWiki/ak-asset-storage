@@ -16,11 +16,12 @@ const DEFAULT_KINDS: Record<ChangeKind, boolean> = {
   chg: true,
   mov: true,
   rem: true,
+  unk: true,
   same: false,
 };
 
 function emptyCounts(): Record<ChangeKind, number> {
-  return { add: 0, chg: 0, mov: 0, rem: 0, same: 0 };
+  return { add: 0, chg: 0, mov: 0, rem: 0, unk: 0, same: 0 };
 }
 
 export function useChangeFilters<T extends PathChange>(changes: Ref<T[]>) {

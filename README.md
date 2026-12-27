@@ -130,9 +130,9 @@ download_timeout_seconds = 900
 
 关键说明：
 
-- 各区服并行轮询，共用 `concurrency` 个归档任务。单个区服请求失败不影响其他区服，也不会触发 Torappu 解包 Job。更新时请一并升级 server 与 worker，并应用数据库迁移。旧记录自动归入 CN。
+- 各区服独立轮询，共用 `concurrency` 个归档任务。单个区服请求失败或长时间无响应不影响其他区服，也不会触发 Torappu 解包 Job。更新时请一并升级 server 与 worker，并应用数据库迁移。旧记录自动归入 CN。
 - CN 和 TW 通过各自的 `batch_proxy` 查询版本，保留上游加密的 `game_files` 清单，并校验文件大小和 MD5。TW 使用 GRYPHLINK 台服渠道，默认参数已内置，可通过 `tw_latest_url` 和 `tw_request` 单独覆盖。
-- KR、JP、EN 通过 Yostar 的 `game/config`、`game/config/json` 和 `advanced/game/download/cdn` 获取版本、清单及主备下载地址。这三个区服只提供一个版本号，安装包版本和游戏版本均保留该原始字符串。原始 JSON 清单按字节保存，清单 MD5 在本地计算，同版本重新发布的不同清单会分别保留。
+- KR、JP、EN 通过 Yostar 的 `game/config`、`game/config/json` 和 `advanced/game/download/cdn` 获取版本、清单及主备下载地址。这三个区服只提供一个版本号，安装包版本和游戏版本均保留该原始字符串。原始 JSON 清单按字节保存，清单 MD5 在本地计算，同版本重新发布的不同清单会分别保留。CDN 地址可以是任意 HTTP/HTTPS 链接，清单不变但地址更换时，会更新已入库版本的地址并重试失败的文件。
 - Yostar 区服校验文件大小和 CRC64/XZ，接口以十进制字符串返回 `crc64`，此时 `md5` 为空。相同内容按校验算法、校验值与大小跨版本、跨区服去重。上游路径去掉开头的斜线后若重复，仅在大小和校验值一致时合并。
 - **去重与存储路径**：文件校验通过后，原始字节流上传至对象存储的 `launcher/blobs/<前2位>/<次2位>/<后60位>`（按文件 SHA-256 分片），与 Android 的 ZIP 归档互不干扰。网关将 `/storage/launcher/blobs/...` 路由到对应对象前缀即可通过前端和 MCP 直接下载。
 - **磁盘与对象存储注意**：下载过程会流式写入临时文件并校验，请确保 `TMPDIR` 所在分区能容纳 `concurrency × 最大单文件体积`；建议为存储桶配置生命周期规则，定期清理进程异常中断遗留的分片上传碎片。
@@ -151,7 +151,7 @@ download_timeout_seconds = 900
 | `GET /api/v1/launcher/releases`               | 分页列出 PC 版本及归档进度，可用 `region=JP`、`pending=true` 筛选，支持 `before` / `limit` 游标分页 |
 | `GET /api/v1/launcher/releases/{id}`          | 查询单个版本元信息与归档进度                                                                        |
 | `GET /api/v1/launcher/releases/{id}/files`    | 分页列出版本安装文件，支持路径关键词 `q` 与 `after` / `limit` 游标                                  |
-| `GET /api/v1/launcher/diff?from=ID&to=ID`     | 分页对比两个版本的增删改文件                                                                        |
+| `GET /api/v1/launcher/diff?from=ID&to=ID`     | 分页对比两个版本的增删改文件，归档完成前无法确认的跨区服同名文件标为 `unknown`                      |
 | `GET /api/v1/launcher/releases/{id}/manifest` | 下载原始清单，CN、TW 为加密 `game_files`，KR、JP、EN 为 `manifest.json`                             |
 
 ### MCP 只读接口（可选）

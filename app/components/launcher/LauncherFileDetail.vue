@@ -26,6 +26,9 @@
         primary
       />
     </template>
+    <p v-if="change.kind === 'unk'" class="launcher-detail-note">
+      两个版本的校验算法不同，两侧文件都归档完成后才能确认内容是否相同。
+    </p>
   </ChangeDetail>
 </template>
 
@@ -53,3 +56,12 @@ const hashLabel = computed(() => {
 });
 const single = computed(() => props.before.id === props.after.id);
 </script>
+
+<style scoped lang="scss">
+.launcher-detail-note {
+  margin: 0;
+  padding: var(--ak-space-4);
+  font-size: var(--ak-fs-sm);
+  color: var(--ak-fg-muted);
+}
+</style>

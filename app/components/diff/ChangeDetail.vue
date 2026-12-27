@@ -38,7 +38,11 @@
             class="compare__delta"
             :class="{ 'is-up': delta > 0, 'is-down': delta < 0 }"
           >
-            {{ kind === "same" ? "大小未变" : formatDelta(delta) }}
+            {{
+              kind === "same" || kind === "unk"
+                ? "大小未变"
+                : formatDelta(delta)
+            }}
           </span>
           <div v-if="side.hash" class="compare__hash">
             <code :title="side.hash">{{ side.hash.slice(0, 12) }}…</code>

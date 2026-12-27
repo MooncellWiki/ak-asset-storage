@@ -1,12 +1,13 @@
 //! Yostar PC launcher API. Only API calls use the launcher header. Manifest
 //! and file downloads are ordinary GETs against the published CDN addresses.
-use super::{LauncherClient, file_url, read_manifest, validate_path};
+use super::{LauncherClient, file_url, http_url, read_manifest, validate_path};
 use crate::{config::LauncherRegion, database::launcher::LauncherEntry};
 use anyhow::{Context, Result, ensure};
 use md5::{Digest, Md5};
 use reqwest::{Url, header::AUTHORIZATION};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{collections::BTreeMap, time::Duration};
+use tracing::warn;
 
 pub struct YostarClient<'a> {
     launcher: &'a LauncherClient,
@@ -131,20 +132,7 @@ impl YostarClient<'_> {
                 ],
             )
             .await?;
-        self.cdn_url(&result.url)
-    }
-
-    fn cdn_url(&self, value: &str) -> Result<Url> {
-        let url = Url::parse(value).context("invalid Yostar CDN URL")?;
-        ensure!(
-            url.origin() == self.base.origin()
-                || (url.scheme() == "https"
-                    && url
-                        .domain()
-                        .is_some_and(|name| name.ends_with(".yo-star.com"))),
-            "unexpected Yostar CDN origin"
-        );
-        Ok(url)
+        http_url(&result.url)
     }
 
     pub async fn latest(&self) -> Result<YostarRelease> {
@@ -161,20 +149,32 @@ impl YostarClient<'_> {
         let raw_manifest = read_manifest(response).await?;
         let (source, entries) = parse_manifest(&raw_manifest)?;
         let directory = |base: &str| -> Result<String> {
-            let mut url = self.cdn_url(base)?;
+            let mut url = http_url(base)?;
             // The manifest source replaces the path on the CDN origin.
             url.set_path("/");
             Ok(file_url(url.as_str(), &source)?.into())
         };
+        // The backup is optional: an unusable one must not block the release.
+        let backup_file_path = cdn
+            .back_up_cdn
+            .as_deref()
+            .filter(|base| !base.is_empty())
+            .and_then(|base| {
+                directory(base)
+                    .inspect_err(|err| {
+                        warn!(
+                            ?err,
+                            base,
+                            region = self.region.code(),
+                            "Ignoring invalid Yostar backup CDN"
+                        );
+                    })
+                    .ok()
+            });
         Ok(YostarRelease {
             version: game.game_latest_version,
             file_path: directory(&cdn.primary_cdn)?,
-            backup_file_path: cdn
-                .back_up_cdn
-                .as_deref()
-                .filter(|s| !s.is_empty())
-                .map(directory)
-                .transpose()?,
+            backup_file_path,
             raw_manifest,
             entries,
         })
@@ -258,6 +258,7 @@ mod tests {
     use crate::config::LauncherConfig;
     use axum::{Json, Router, extract::Query, http::HeaderMap, routing::get};
     use serde_json::json;
+    use std::sync::{Arc, Mutex};
 
     #[test]
     fn regions_and_header_match_the_launcher() {
@@ -274,13 +275,27 @@ mod tests {
                     region.code().to_lowercase()
                 )
             );
-            assert!(api.cdn_url("https://not-yo-star.com/x").is_err());
-            assert!(api.cdn_url("http://localhost/x").is_err());
         }
         assert_eq!(
             authorization(LauncherRegion::Kr, "1.8.1", 1_700_000_000).unwrap(),
             r#"{"head":{"game_tag":"Arknights_KR","time":1700000000,"version":"1.8.1"},"sign":"77c7965f9f2bd31fdfbc9e388f647030"}"#
         );
+    }
+
+    #[test]
+    fn accepts_any_http_cdn() {
+        for url in ["https://cdn.example/x?sign=1", "http://localhost:8080/x"] {
+            assert_eq!(http_url(url).unwrap().as_str(), url);
+        }
+        for url in [
+            "",
+            "cdn.example/x",
+            "/x",
+            "ftp://cdn.example/x",
+            "file:///x",
+        ] {
+            assert!(http_url(url).is_err(), "{url}");
+        }
     }
 
     #[test]
@@ -325,7 +340,8 @@ mod tests {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", server.local_addr().unwrap());
-        let directory = base.clone();
+        let cdn = Arc::new(Mutex::new(json!({"primary_cdn":base,"back_up_cdn":""})));
+        let current_cdn = cdn.clone();
         let manifest = format!("{base}/manifest.json");
         let router = Router::new()
             .route("/base/config", get(|| async { Json(json!({"code":200,"data":{"config_open":true}})) }))
@@ -337,7 +353,7 @@ mod tests {
                 Json(json!({"code":200, "data":{"game_latest_version":"043.0.0","game_latest_file_path":"prod/a+b & c.zip"}}))
             }))
             .route("/advanced/game/download/cdn", get(move || async move {
-                Json(json!({"code":200,"data":{"primary_cdn":directory,"back_up_cdn":""}}))
+                Json(json!({"code":200,"data":*current_cdn.lock().unwrap()}))
             }))
             .route("/game/config/json", get(move |Query(params): Query<BTreeMap<String,String>>| async move {
                 assert_eq!(params["version"],"043.0.0");
@@ -362,6 +378,25 @@ mod tests {
         let mut release = api.latest().await.unwrap();
         assert!(release.backup_file_path.is_none());
         assert_eq!(release.file_path, format!("{base}/files"));
+        // An unusable backup is dropped, but the primary is required.
+        for (primary, backup, expected) in [
+            (
+                base.as_str(),
+                "https://cdn.example/x",
+                Some(Some("https://cdn.example/files")),
+            ),
+            (base.as_str(), "cdn.example", Some(None)),
+            ("cdn.example", base.as_str(), None),
+        ] {
+            *cdn.lock().unwrap() = json!({"primary_cdn":primary,"back_up_cdn":backup});
+            let latest = api.latest().await.ok();
+            assert_eq!(
+                latest
+                    .as_ref()
+                    .map(|release| release.backup_file_path.as_deref()),
+                expected
+            );
+        }
         let entry = &mut release.entries[0];
         let (_, sha) = client.download(&release.file_path, entry).await.unwrap();
         assert_eq!(sha, sha256::digest("123456789"));

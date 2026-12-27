@@ -116,6 +116,7 @@ const rows = computed(() =>
     &.is-add > td:first-child,
     &.is-chg > td:first-child,
     &.is-rem > td:first-child,
+    &.is-unk > td:first-child,
     &.is-same > td:first-child {
       box-shadow: inset 3px 0 var(--_c);
     }

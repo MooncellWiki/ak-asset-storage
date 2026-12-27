@@ -1,6 +1,7 @@
 use crate::{AppError, AppResult, config::LauncherRegion, database::Database};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
+use sqlx::PgConnection;
 use utoipa::ToSchema;
 
 pub(crate) const ARCHIVE_FAILURE_MESSAGE: &str = "Archive attempt failed";
@@ -52,6 +53,9 @@ pub struct LauncherFile {
 #[serde(rename_all = "camelCase")]
 pub struct LauncherDiff {
     pub path: String,
+    /// `added`, `deleted`, `modified`, `unchanged` or `unknown`. `unknown`: the
+    /// sizes match, but the releases use different checksum algorithms and the
+    /// file is not archived on both sides yet.
     pub change: String,
     pub old_md5: Option<String>,
     pub old_crc64: Option<String>,
@@ -167,24 +171,31 @@ impl Database {
             "INSERT INTO launcher_entries (release_id, path, checksum, size) SELECT $1, * FROM UNNEST($2::text[], $3::text[], $4::bigint[])",
             id, &paths, &checksums, &sizes
         ).execute(&mut *tx).await.map_err(db_error)?;
-        // This release is a new source for content that is waiting out the
-        // backoff of earlier failures or has exhausted its retries: retry it
-        // now, with fresh retries. A retry in flight loses its lease, so its
-        // failure is not recorded; its download may still finish and complete
-        // the blob, which is content-addressed.
-        sqlx::query!(
-            "UPDATE launcher_blobs b SET retry_at = now(), attempts = 0, last_error = NULL
-            FROM launcher_entries e
-            WHERE e.release_id = $1 AND (b.checksum, b.size) = (e.checksum, e.size)
-                AND b.sha256 IS NULL AND b.last_error IS NOT NULL AND b.retry_at > now()",
-            id
-        )
-        .execute(&mut *tx)
-        .await
-        .map_err(db_error)?;
+        requeue_failed_blobs(&mut tx, id).await?;
         tx.commit().await.map_err(db_error)?;
         self.refresh_launcher_ready().await?;
         Ok(id)
+    }
+
+    /// Point an existing release at its current CDN addresses and retry its
+    /// failed files there. Returns whether an address changed. A backup that is
+    /// no longer announced is kept: it is only ever tried last.
+    pub async fn update_launcher_sources(&self, release: &LauncherImport<'_>) -> AppResult<bool> {
+        let mut tx = self.pool().begin().await.map_err(db_error)?;
+        let updated = sqlx::query_scalar!(
+            "UPDATE launcher_releases SET file_path = $4, backup_file_path = coalesce($5, backup_file_path)
+             WHERE region = $1 AND package_version = $2 AND manifest_md5 = $3
+                AND (file_path, backup_file_path) IS DISTINCT FROM ($4, coalesce($5, backup_file_path))
+             RETURNING id",
+            release.region.code(), release.package_version, release.manifest_md5,
+            release.file_path, release.backup_file_path
+        ).fetch_optional(&mut *tx).await.map_err(db_error)?;
+        let Some(id) = updated else {
+            return Ok(false);
+        };
+        requeue_failed_blobs(&mut tx, id).await?;
+        tx.commit().await.map_err(db_error)?;
+        Ok(true)
     }
 
     /// Newest package version first; imports of older releases do not jump the
@@ -293,17 +304,21 @@ impl Database {
         let (after, limit) = change_page.unzip();
         // Compare verified SHA-256 values when both sides are archived. This
         // also recognizes identical bytes across the MD5 and CRC64 namespaces.
+        // Until then, equal sizes across those namespaces prove nothing.
         sqlx::query_as!(LauncherDiff,
             r#"SELECT coalesce(o.path, n.path) AS "path!",
             CASE WHEN o.path IS NULL THEN 'added' WHEN n.path IS NULL THEN 'deleted'
-                WHEN (o.content, o.size) = (n.content, n.size) THEN 'unchanged' ELSE 'modified' END AS "change!",
+                WHEN (o.content, o.size) = (n.content, n.size) THEN 'unchanged'
+                WHEN o.size = n.size AND (o.sha256 IS NULL OR n.sha256 IS NULL)
+                    AND (o.checksum LIKE 'crc64:%') <> (n.checksum LIKE 'crc64:%') THEN 'unknown'
+                ELSE 'modified' END AS "change!",
             CASE WHEN o.checksum NOT LIKE 'crc64:%' THEN o.checksum END AS "old_md5?",
             CASE WHEN o.checksum LIKE 'crc64:%' THEN substr(o.checksum, 7) END AS "old_crc64?", o.size AS "old_size?",
             CASE WHEN n.checksum NOT LIKE 'crc64:%' THEN n.checksum END AS "new_md5?",
             CASE WHEN n.checksum LIKE 'crc64:%' THEN substr(n.checksum, 7) END AS "new_crc64?", n.size AS "new_size?"
-            FROM (SELECT path, checksum, size, coalesce(sha256, checksum) AS content
+            FROM (SELECT path, checksum, size, sha256, coalesce(sha256, checksum) AS content
                   FROM launcher_entries JOIN launcher_blobs USING (checksum, size) WHERE release_id = $1) o
-            FULL JOIN (SELECT path, checksum, size, coalesce(sha256, checksum) AS content
+            FULL JOIN (SELECT path, checksum, size, sha256, coalesce(sha256, checksum) AS content
                        FROM launcher_entries JOIN launcher_blobs USING (checksum, size) WHERE release_id = $2) n USING (path)
             WHERE $3::text IS NULL OR ((o.content, o.size) IS DISTINCT FROM (n.content, n.size) AND coalesce(o.path, n.path) > $3)
             ORDER BY coalesce(o.path, n.path) LIMIT $4"#,
@@ -378,6 +393,25 @@ impl Database {
         ).execute(self.pool()).await.map_err(db_error)?;
         Ok(())
     }
+}
+
+/// The release is a new source for content that is waiting out the backoff of
+/// earlier failures or has exhausted its retries: retry it now, with fresh
+/// retries. A retry in flight loses its lease, so its failure is not recorded;
+/// its download may still finish and complete the blob, which is
+/// content-addressed.
+async fn requeue_failed_blobs(conn: &mut PgConnection, release_id: i64) -> AppResult<()> {
+    sqlx::query!(
+        "UPDATE launcher_blobs b SET retry_at = now(), attempts = 0, last_error = NULL
+            FROM launcher_entries e
+            WHERE e.release_id = $1 AND (b.checksum, b.size) = (e.checksum, e.size)
+                AND b.sha256 IS NULL AND b.last_error IS NOT NULL AND b.retry_at > now()",
+        release_id
+    )
+    .execute(conn)
+    .await
+    .map_err(db_error)?;
+    Ok(())
 }
 
 impl LauncherBlobJob {

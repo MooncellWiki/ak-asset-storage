@@ -58,6 +58,7 @@ $bp-phone: 639px;
     --_bg: var(--ak-danger-bg);
   }
 
+  &.is-unk,
   &.is-same {
     --_c: var(--ak-fg-muted);
     --_bg: var(--ak-bg-surface-2);

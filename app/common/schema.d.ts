@@ -528,6 +528,11 @@ export interface components {
             ok: boolean;
         };
         LauncherDiff: {
+            /**
+             * @description `added`, `deleted`, `modified`, `unchanged` or `unknown`. `unknown`: the
+             *     sizes match, but the releases use different checksum algorithms and the
+             *     file is not archived on both sides yet.
+             */
             change: string;
             newCrc64?: string | null;
             newMd5?: string | null;

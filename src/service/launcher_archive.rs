@@ -40,27 +40,10 @@ impl LauncherArchiveService {
             claim_lease_seconds: config.claim_lease_seconds(),
         })
     }
-    /// No extraction jobs or Android version records are created here.
-    pub async fn discover(&self) -> AppResult<()> {
-        // A failing server must not prevent the other regions from publishing.
-        let discoveries = self.client.regions().iter().map(|&region| async move {
-            self.discover_region(region)
-                .await
-                .map_err(|err| format!("{} launcher discovery failed: {err:#}", region.code()))
-        });
-        let failures: Vec<_> = futures::future::join_all(discoveries)
-            .await
-            .into_iter()
-            .filter_map(Result::err)
-            .collect();
-        if failures.is_empty() {
-            Ok(())
-        } else {
-            Err(anyhow::anyhow!(failures.join(", ")).into())
-        }
-    }
 
-    async fn discover_region(&self, region: LauncherRegion) -> AppResult<()> {
+    /// Import the region's current release if it is new. No extraction jobs or
+    /// Android version records are created here.
+    pub async fn discover(&self, region: LauncherRegion) -> AppResult<()> {
         if region.uses_game_files() {
             let publication = self.client.latest_batch(region).await?;
             import_publication(&self.database, &self.client, region, &publication, None).await?;
@@ -211,24 +194,34 @@ async fn import_yostar(
     // Yostar supplies one version and no digest for the JSON document.
     // Hash the original bytes so a reissue under the same version is kept.
     let manifest_md5 = hex::encode(Md5::digest(&release.raw_manifest));
+    let import = LauncherImport {
+        region,
+        package_version: &release.version,
+        game_version: &release.version,
+        file_path: &release.file_path,
+        backup_file_path: release.backup_file_path.as_deref(),
+        manifest_md5: &manifest_md5,
+        raw_manifest: &release.raw_manifest,
+        entries: &release.entries,
+    };
     if database
         .regional_release_exists(region, &release.version, &manifest_md5)
         .await?
     {
+        // The CDN addresses come from their own endpoint and can change while
+        // the manifest stays the same.
+        if database.update_launcher_sources(&import).await? {
+            info!(
+                region = region.code(),
+                version = release.version,
+                file_path = release.file_path,
+                backup_file_path = release.backup_file_path,
+                "Updated PC launcher release sources"
+            );
+        }
         return Ok(());
     }
-    let id = database
-        .import_regional_release(&LauncherImport {
-            region,
-            package_version: &release.version,
-            game_version: &release.version,
-            file_path: &release.file_path,
-            backup_file_path: release.backup_file_path.as_deref(),
-            manifest_md5: &manifest_md5,
-            raw_manifest: &release.raw_manifest,
-            entries: &release.entries,
-        })
-        .await?;
+    let id = database.import_regional_release(&import).await?;
     info!(
         id,
         region = region.code(),
