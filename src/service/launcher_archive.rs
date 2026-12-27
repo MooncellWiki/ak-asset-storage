@@ -61,9 +61,9 @@ impl LauncherArchiveService {
     }
 
     async fn discover_region(&self, region: LauncherRegion) -> AppResult<()> {
-        if region == LauncherRegion::Cn {
-            let publication = self.client.latest().await?;
-            import_publication(&self.database, &self.client, &publication, None).await?;
+        if region.uses_game_files() {
+            let publication = self.client.latest_batch(region).await?;
+            import_publication(&self.database, &self.client, region, &publication, None).await?;
         } else {
             let release = self.client.yostar(region)?.latest().await?;
             import_yostar(&self.database, region, &release).await?;
@@ -158,11 +158,21 @@ impl LauncherArchiveService {
 pub(crate) async fn import_publication(
     database: &Database,
     client: &LauncherClient,
+    region: LauncherRegion,
     publication: &LauncherPublication,
     game_files_path: Option<&Path>,
 ) -> AppResult<bool> {
+    if !region.uses_game_files() {
+        return Err(crate::AppError::InvalidInput(
+            "game_files imports require CN or TW".into(),
+        ));
+    }
     if database
-        .launcher_release_exists(&publication.package_version, &publication.manifest_md5)
+        .regional_release_exists(
+            region,
+            &publication.package_version,
+            &publication.manifest_md5,
+        )
         .await?
     {
         return Ok(false);
@@ -172,17 +182,20 @@ pub(crate) async fn import_publication(
         None => client.manifest(publication).await?,
     };
     let id = database
-        .import_launcher_release(
-            &publication.package_version,
-            &publication.game_version,
-            &publication.file_path,
-            &publication.manifest_md5,
-            &ciphertext,
-            &entries,
-        )
+        .import_regional_release(&LauncherImport {
+            region,
+            package_version: &publication.package_version,
+            game_version: &publication.game_version,
+            file_path: &publication.file_path,
+            backup_file_path: None,
+            manifest_md5: &publication.manifest_md5,
+            raw_manifest: &ciphertext,
+            entries: &entries,
+        })
         .await?;
     info!(
         id,
+        region = region.code(),
         package_version = publication.package_version,
         files = entries.len(),
         "Imported PC launcher release"

@@ -84,7 +84,7 @@ cargo test --locked --test launcher
 # 使用本地开发 S3 存储桶与隔离的 SQLx 测试库验证原始字节归档
 cargo test --locked --test launcher archives_raw_bytes -- --ignored --nocapture
 
-# 可选：访问线上官服接口验证协议解析（仅读取元数据与清单，不下载游戏大文件）
+# 可选：访问各区服线上接口验证清单和小文件（TW 与 Yostar 测试需要 PostgreSQL）
 cargo test --locked --test launcher validates_live -- --ignored --nocapture
 ```
 

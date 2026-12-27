@@ -23,7 +23,7 @@ use utoipa::{IntoParams, ToSchema};
 
 #[derive(Debug, Deserialize, IntoParams, JsonSchema)]
 pub struct ReleaseQuery {
-    /// Restrict to one PC region (CN, KR, JP or EN).
+    /// Restrict to one PC region (CN, TW, KR, JP or EN).
     pub region: Option<LauncherRegion>,
     pub before: Option<i64>,
     pub limit: Option<u32>,
@@ -211,14 +211,14 @@ pub async fn diff_files(
     ))
 }
 
-#[utoipa::path(get, path = "/launcher/releases/{id}/manifest", tag = "launcher", responses((status = 200, description = "Original CN game_files or Yostar JSON manifest"), (status = 404)))]
+#[utoipa::path(get, path = "/launcher/releases/{id}/manifest", tag = "launcher", responses((status = 200, description = "Original CN/TW game_files or Yostar JSON manifest"), (status = 404)))]
 pub async fn manifest(State(state): State<AppState>, Path(id): Path<i64>) -> WebResult<Response> {
     let (region, bytes) = state
         .database
         .launcher_manifest_download(id)
         .await?
         .ok_or(WebError::NotFound)?;
-    let (mime, disposition) = if region == "CN" {
+    let (mime, disposition) = if matches!(region.as_str(), "CN" | "TW") {
         (
             "application/octet-stream",
             "attachment; filename=\"game_files\"",

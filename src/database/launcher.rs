@@ -27,7 +27,7 @@ pub struct LauncherRelease {
 #[serde(rename_all = "camelCase")]
 pub struct LauncherEntry {
     pub path: String,
-    /// Serde is used for the CN JSONL wire format. Internally a Yostar
+    /// Serde is used for the CN/TW JSONL wire format. Internally a Yostar
     /// checksum is stored as `crc64:<unsigned decimal>`.
     #[serde(rename = "md5")]
     pub checksum: String,

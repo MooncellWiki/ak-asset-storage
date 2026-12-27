@@ -553,7 +553,7 @@ export interface components {
             size: number;
         };
         /** @enum {string} */
-        LauncherRegion: "CN" | "KR" | "JP" | "EN";
+        LauncherRegion: "CN" | "TW" | "KR" | "JP" | "EN";
         LauncherRelease: {
             /** Format: int64 */
             archivedBytes: number;
@@ -1007,7 +1007,7 @@ export interface operations {
     list_releases: {
         parameters: {
             query?: {
-                /** @description Restrict to one PC region (CN, KR, JP or EN). */
+                /** @description Restrict to one PC region (CN, TW, KR, JP or EN). */
                 region?: components["schemas"]["LauncherRegion"] | null;
                 before?: number | null;
                 limit?: number | null;
@@ -1113,7 +1113,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Original CN game_files or Yostar JSON manifest */
+            /** @description Original CN/TW game_files or Yostar JSON manifest */
             200: {
                 headers: {
                     [name: string]: unknown;

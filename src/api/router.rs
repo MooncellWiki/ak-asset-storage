@@ -394,7 +394,7 @@ mod tests {
     }
 
     #[sqlx::test]
-    async fn yostar_releases_are_filterable_and_serve_the_original_json(pool: sqlx::PgPool) {
+    async fn regional_releases_are_filterable_and_serve_the_original_manifest(pool: sqlx::PgPool) {
         use crate::{
             config::LauncherRegion, database::launcher::LauncherImport, external::launcher::yostar,
         };
@@ -419,6 +419,25 @@ mod tests {
             })
             .await
             .unwrap();
+        let tw_bytes = include_bytes!("../../tests/fixtures/launcher/game_files");
+        let tw_entries = crate::external::launcher::parse_manifest(include_str!(
+            "../../tests/fixtures/launcher/old.jsonl"
+        ))
+        .unwrap();
+        let tw = state
+            .database
+            .import_regional_release(&LauncherImport {
+                region: LauncherRegion::Tw,
+                package_version: "74.0.1",
+                game_version: "37.7.41",
+                file_path: "https://example.com/tw",
+                backup_file_path: None,
+                manifest_md5: &"e".repeat(32),
+                raw_manifest: tw_bytes,
+                entries: &tw_entries,
+            })
+            .await
+            .unwrap();
         let router = build_router(state);
         let req = Request::get("/api/v1/launcher/releases?region=EN")
             .body(Body::empty())
@@ -430,6 +449,26 @@ mod tests {
             &mcp_call(&router, "list_launcher_releases", json!({"region":"KR"})).await,
         );
         assert_eq!(kr["releases"], json!([]));
+        let tw_page = mcp_call_json(
+            &mcp_call(&router, "list_launcher_releases", json!({"region":"TW"})).await,
+        );
+        assert_eq!(tw_page["releases"][0]["id"], tw);
+        let req = Request::get(format!("/api/v1/launcher/releases/{tw}/manifest"))
+            .body(Body::empty())
+            .unwrap();
+        let response = router.clone().oneshot(req).await.unwrap();
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "application/octet-stream"
+        );
+        assert_eq!(
+            response.headers()[header::CONTENT_DISPOSITION],
+            "attachment; filename=\"game_files\""
+        );
+        assert_eq!(
+            to_bytes(response.into_body(), 1024).await.unwrap().as_ref(),
+            tw_bytes
+        );
         let req = Request::get(format!("/api/v1/launcher/releases/{id}/manifest"))
             .body(Body::empty())
             .unwrap();

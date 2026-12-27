@@ -720,6 +720,127 @@ mod archival {
     }
 
     #[sqlx::test]
+    async fn cn_and_tw_discover_the_same_package_independently(pool: PgPool) {
+        use ak_asset_storage::config::LauncherRegion::{Cn, Tw};
+
+        let db = database(&pool).await;
+        let ciphertext = encrypt(OLD);
+        let state = Arc::new(Upstream {
+            latest: Mutex::new(serde_json::Value::Null),
+            files: HashMap::from([("shared/game_files".into(), ciphertext.clone())]),
+            requests: Mutex::new(HashMap::new()),
+            corrupt: AtomicBool::new(false),
+            stall: AtomicBool::new(false),
+        });
+        let tw = |State(state): State<Arc<Upstream>>, Json(body): Json<serde_json::Value>| async move {
+            let request = &body["proxy_reqs"][0];
+            assert_eq!(request["kind"], "get_latest_game");
+            assert_eq!(
+                request["get_latest_game_req"],
+                serde_json::json!({
+                    "appcode": "uiCaUeGDB2htwXSv", "launcher_appcode": "TiaytKBUIEdoEwRT",
+                    "channel": "6", "sub_channel": "6", "version": ""
+                })
+            );
+            Json(state.latest.lock().unwrap().clone())
+        };
+        let (base, task) = serve(
+            Router::new()
+                .route("/cn", post(latest))
+                .route("/tw", post(tw))
+                .route("/{*path}", get(file))
+                .with_state(state.clone()),
+        )
+        .await;
+        *state.latest.lock().unwrap() = publication(&base, "74.0.1", "shared", &ciphertext);
+        let config = LauncherConfig {
+            regions: vec![Cn, Tw],
+            latest_url: format!("{base}/cn"),
+            tw_latest_url: format!("{base}/tw"),
+            ..LauncherConfig::default()
+        };
+        let service = LauncherArchiveService::new(
+            &config,
+            db.clone(),
+            S3Storage::new(&storage_config()).unwrap(),
+        )
+        .unwrap();
+        service.discover().await.unwrap();
+        service.discover().await.unwrap();
+        assert_eq!(state.requests.lock().unwrap()["shared/game_files"], 2);
+        let mut ids = Vec::new();
+        for region in config.regions {
+            let page = db
+                .list_regional_releases(Some(region), None, false, 10)
+                .await
+                .unwrap();
+            assert_eq!(page.len(), 1);
+            assert_eq!(page[0].region, region.code());
+            assert_eq!(
+                db.launcher_manifest(page[0].id).await.unwrap().unwrap(),
+                ciphertext
+            );
+            ids.push(page[0].id);
+        }
+        assert_ne!(ids[0], ids[1]);
+        assert!(
+            db.launcher_diff(ids[0], ids[1], "", 100)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        task.abort();
+    }
+
+    #[sqlx::test]
+    #[ignore = "reads the live GRYPHLINK TW manifest and small client files"]
+    async fn validates_live_tw_manifest(pool: PgPool) {
+        use ak_asset_storage::config::LauncherRegion::Tw;
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let db = database(&pool).await;
+        let config = LauncherConfig {
+            regions: vec![Tw],
+            ..LauncherConfig::default()
+        };
+        let service = LauncherArchiveService::new(
+            &config,
+            db.clone(),
+            S3Storage::new(&storage_config()).unwrap(),
+        )
+        .unwrap();
+        service.discover().await.unwrap();
+        let page = db.list_launcher_releases(None, false, 2).await.unwrap();
+        assert_eq!(page.len(), 1);
+        let release = &page[0];
+        assert_eq!(release.region, "TW");
+        assert!(release.file_path.starts_with("https://ak-tw.hg-cdn.com/"));
+        let bytes = db.launcher_manifest(release.id).await.unwrap().unwrap();
+        let entries = decrypt_manifest(
+            &bytes,
+            &release.manifest_md5,
+            &config.aes_key,
+            &config.aes_iv,
+        )
+        .unwrap();
+        assert_eq!(i64::try_from(entries.len()).unwrap(), release.total_files);
+        for path in ["Arknights_Data/app.info", "Arknights_Data/boot.config"] {
+            let entry = entries
+                .iter()
+                .find(|e| e.path == path && e.size < 8192)
+                .unwrap();
+            service
+                .client
+                .download(&release.file_path, entry)
+                .await
+                .unwrap();
+        }
+        println!(
+            "TW package={} game={} files={} bytes={}",
+            release.package_version, release.game_version, release.total_files, release.total_bytes
+        );
+    }
+
+    #[sqlx::test]
     async fn imports_historical_manifests_in_batch(pool: PgPool) {
         let db = database(&pool).await;
         let local_ciphertext = include_bytes!("fixtures/launcher/game_files");
@@ -785,7 +906,8 @@ mod archival {
         );
 
         std::fs::remove_file(local_game_files).unwrap();
-        let remote = metadata("79.0.0", &hex::encode(Md5::digest(&remote_ciphertext)));
+        let mut remote = metadata("79.0.0", &hex::encode(Md5::digest(&remote_ciphertext)));
+        remote["region"] = "TW".into();
         std::fs::write(&remote_metadata, remote.to_string()).unwrap();
         let resumed = run().output().await.unwrap();
         assert!(
@@ -796,6 +918,8 @@ mod archival {
         let releases = db.list_launcher_releases(None, false, 100).await.unwrap();
         assert_eq!(releases.len(), 2);
         let new = &releases[0];
+        assert_eq!(old.region, "CN");
+        assert_eq!(new.region, "TW");
         assert_eq!(new.package_version, "79.0.0");
         assert_eq!(new.total_files, 4);
         assert_eq!(new.archived_files, 0);

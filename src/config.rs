@@ -52,6 +52,8 @@ pub struct AkApiConfig {
 pub enum LauncherRegion {
     #[serde(alias = "cn")]
     Cn,
+    #[serde(alias = "tw")]
+    Tw,
     #[serde(alias = "kr")]
     Kr,
     #[serde(alias = "jp")]
@@ -62,9 +64,15 @@ pub enum LauncherRegion {
 
 impl LauncherRegion {
     #[must_use]
+    pub const fn uses_game_files(self) -> bool {
+        matches!(self, Self::Cn | Self::Tw)
+    }
+
+    #[must_use]
     pub const fn code(self) -> &'static str {
         match self {
             Self::Cn => "CN",
+            Self::Tw => "TW",
             Self::Kr => "KR",
             Self::Jp => "JP",
             Self::En => "EN",
@@ -80,6 +88,8 @@ pub struct LauncherConfig {
     pub yostar_version: String,
     pub latest_url: String,
     pub request: serde_json::Value,
+    pub tw_latest_url: String,
+    pub tw_request: serde_json::Value,
     /// Hex-encoded AES-256 key and CBC IV used by `game_files`.
     pub aes_key: String,
     pub aes_iv: String,
@@ -103,16 +113,9 @@ impl Default for LauncherConfig {
             regions: vec![LauncherRegion::Cn],
             yostar_version: "1.8.1".into(),
             latest_url: "https://launcher.hypergryph.com/api/proxy/batch_proxy".into(),
-            request: serde_json::json!({
-                "seq": "5",
-                "proxy_reqs": [{
-                    "kind": "get_latest_game",
-                    "get_latest_game_req": {
-                        "appcode": "GzD1CpaWgmSq1wew", "launcher_appcode": "abYeZZ16BPluCFyT",
-                        "channel": "1", "sub_channel": "1", "version": ""
-                    }
-                }]
-            }),
+            request: latest_game_request("GzD1CpaWgmSq1wew", "abYeZZ16BPluCFyT", "1"),
+            tw_latest_url: "https://launcher.gryphline.com/api/proxy/batch_proxy".into(),
+            tw_request: latest_game_request("uiCaUeGDB2htwXSv", "TiaytKBUIEdoEwRT", "6"),
             aes_key: "c0f30e1ce763bbc21cc355a34303ac50399444bff68c4a22af398c0a166ee143".into(),
             aes_iv: "33467861192750649501937264608400".into(),
             poll_interval_seconds: default_launcher_poll(),
@@ -122,6 +125,19 @@ impl Default for LauncherConfig {
             download_timeout_seconds: default_launcher_timeout(),
         }
     }
+}
+
+fn latest_game_request(appcode: &str, launcher_appcode: &str, channel: &str) -> serde_json::Value {
+    serde_json::json!({
+        "seq": "5",
+        "proxy_reqs": [{
+            "kind": "get_latest_game",
+            "get_latest_game_req": {
+                "appcode": appcode, "launcher_appcode": launcher_appcode,
+                "channel": channel, "sub_channel": channel, "version": ""
+            }
+        }]
+    })
 }
 
 const fn default_launcher_poll() -> u64 {
@@ -158,12 +174,18 @@ impl LauncherConfig {
             !self.yostar_version.trim().is_empty(),
             "empty launcher.yostar_version"
         );
-        let url = reqwest::Url::parse(&self.latest_url)
-            .map_err(|err| AppError::Application(err.into()))?;
-        anyhow::ensure!(
-            matches!(url.scheme(), "https" | "http") && url.host_str().is_some(),
-            "invalid launcher.latest_url"
-        );
+        for (field, value) in [
+            ("latest_url", &self.latest_url),
+            ("tw_latest_url", &self.tw_latest_url),
+        ] {
+            anyhow::ensure!(
+                reqwest::Url::parse(value)
+                    .is_ok_and(
+                        |url| matches!(url.scheme(), "https" | "http") && url.host_str().is_some()
+                    ),
+                "invalid launcher.{field}"
+            );
+        }
         anyhow::ensure!(
             hex::decode(&self.aes_key).is_ok_and(|key| key.len() == 32),
             "launcher.aes_key must contain 32 hex-encoded bytes"
@@ -596,18 +618,24 @@ mod tests {
         assert_eq!(defaults.poll_interval_seconds, 300);
         assert_eq!(defaults.regions, [LauncherRegion::Cn]);
         let overseas = AppSettings::from_toml(
-            &format!("{content}\n[launcher]\nregions = ['KR', 'jp', 'EN']\n"),
+            &format!("{content}\n[launcher]\nregions = ['KR', 'jp', 'EN', 'tw']\n"),
             |_| None,
         )
         .unwrap();
         assert_eq!(
             overseas.launcher.unwrap().regions,
-            [LauncherRegion::Kr, LauncherRegion::Jp, LauncherRegion::En]
+            [
+                LauncherRegion::Kr,
+                LauncherRegion::Jp,
+                LauncherRegion::En,
+                LauncherRegion::Tw
+            ]
         );
         for field in [
             "regions = []",
             "regions = ['CN', 'cn']",
-            "regions = ['TW']",
+            "regions = ['UNKNOWN']",
+            "tw_latest_url = 'file:///tmp/latest'",
             "yostar_version = ''",
             "concurrency = 0",
             "concurrency = 9",

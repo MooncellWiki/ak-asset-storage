@@ -42,9 +42,9 @@ asset_url = "https://ak.hycdn.cn/assetbundle/official/Android/assets"
 conf_url = "https://ak-conf.hypergryph.com/config/prod/official/Android"
 
 # PC 启动器归档配置（可选，注释或省略本段即关闭，不会触发 Torappu 解包 Job）
-# 默认内置官服 batch_proxy 请求参数及 game_files 的 AES 密钥/IV。
+# 内置国服和台服的 batch_proxy 请求参数及 game_files 的 AES 密钥/IV。
 # [launcher]
-# regions = ["CN"]          # 默认仅国服。也可选 ["KR", "JP", "EN"] 或同时启用四服
+# regions = ["CN"]          # 默认仅国服。可按需添加 "TW"、"KR"、"JP"、"EN"
 # yostar_version = "1.8.1"  # KR、JP、EN 请求使用的启动器版本
 # poll_interval_seconds = 300
 # concurrency = 4             # 至少需为版本发现与 API 查询预留 2 个数据库连接

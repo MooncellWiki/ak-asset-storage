@@ -182,6 +182,8 @@ SELECT id, res, client, is_ready FROM versions ORDER BY res COLLATE "C";
 
 ### 补录历史 PC 客户端清单
 
+该命令支持 CN 和 TW 的 `game_files`。台服的元数据文件需包含 `"region": "TW"`，省略 `region` 时沿用国服默认值。不同区服的同版本清单各自保存。
+
 传入一个或多个包含版本元信息的 `.meta.json` 文件（含 `version`、`client_version`、`file_path`、`game_files_md5`，可选本地密文路径 `game_files_path`，相对路径以该 `.meta.json` 所在目录为基准）：
 
 ```bash

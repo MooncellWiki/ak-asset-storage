@@ -45,8 +45,8 @@ struct ApiResponse {
 impl LauncherClient {
     pub fn yostar(&self, region: LauncherRegion) -> Result<YostarClient<'_>> {
         ensure!(
-            region != LauncherRegion::Cn,
-            "CN uses the batch launcher API"
+            !region.uses_game_files(),
+            "CN and TW use the batch launcher API"
         );
         let code = region.code().to_ascii_lowercase();
         Ok(YostarClient {
@@ -264,6 +264,7 @@ mod tests {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let client = LauncherClient::new(&LauncherConfig::default()).unwrap();
         assert!(client.yostar(LauncherRegion::Cn).is_err());
+        assert!(client.yostar(LauncherRegion::Tw).is_err());
         for region in [LauncherRegion::Kr, LauncherRegion::Jp, LauncherRegion::En] {
             let api = client.yostar(region).unwrap();
             assert_eq!(

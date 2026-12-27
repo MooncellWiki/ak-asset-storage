@@ -49,10 +49,25 @@ impl LauncherClient {
     }
 
     pub async fn latest(&self) -> AppResult<LauncherPublication> {
+        self.latest_batch(LauncherRegion::Cn).await
+    }
+
+    /// CN and GRYPHLINK TW use the same batch protocol with distinct game
+    /// and launcher identifiers. Never send a CN request to the TW server.
+    pub async fn latest_batch(&self, region: LauncherRegion) -> AppResult<LauncherPublication> {
+        let (url, request) = match region {
+            LauncherRegion::Cn => (&self.config.latest_url, &self.config.request),
+            LauncherRegion::Tw => (&self.config.tw_latest_url, &self.config.tw_request),
+            _ => {
+                return Err(AppError::InvalidInput(
+                    "Yostar regions use the JSON manifest API".into(),
+                ));
+            }
+        };
         let response = self
             .client
-            .post(&self.config.latest_url)
-            .json(&self.config.request)
+            .post(url)
+            .json(request)
             .send()
             .await
             .map_err(|err| AppError::ExternalService(err.into()))?
