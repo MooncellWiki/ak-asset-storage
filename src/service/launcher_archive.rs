@@ -1,16 +1,17 @@
 use crate::{
     AppResult,
-    config::LauncherConfig,
+    config::{LauncherConfig, LauncherRegion},
     database::{
         Database,
-        launcher::{ARCHIVE_FAILURE_MESSAGE, LauncherBlobJob, LauncherEntry},
+        launcher::{ARCHIVE_FAILURE_MESSAGE, LauncherBlobJob, LauncherEntry, LauncherImport},
     },
     external::{
-        launcher::{LauncherClient, LauncherPublication},
+        launcher::{LauncherClient, LauncherPublication, yostar::YostarRelease},
         s3::S3Storage,
     },
 };
 use futures::{StreamExt, stream};
+use md5::{Digest, Md5};
 use std::path::Path;
 use tracing::{error, info, warn};
 
@@ -39,10 +40,17 @@ impl LauncherArchiveService {
             claim_lease_seconds: config.claim_lease_seconds(),
         })
     }
-    /// No extraction jobs or Android version records are created here.
-    pub async fn discover(&self) -> AppResult<()> {
-        let publication = self.client.latest().await?;
-        import_publication(&self.database, &self.client, &publication, None).await?;
+
+    /// Import the region's current release if it is new. No extraction jobs or
+    /// Android version records are created here.
+    pub async fn discover(&self, region: LauncherRegion) -> AppResult<()> {
+        if region.uses_game_files() {
+            let publication = self.client.latest_batch(region).await?;
+            import_publication(&self.database, &self.client, region, &publication, None).await?;
+        } else {
+            let release = self.client.yostar(region)?.latest().await?;
+            import_yostar(&self.database, region, &release).await?;
+        }
         Ok(())
     }
 
@@ -69,7 +77,12 @@ impl LauncherArchiveService {
                     let recorded = match result {
                         Ok(hash) => job.complete(&hash).await,
                         Err(err) => {
-                            error!(md5 = job.md5, size = job.size, ?err, "Launcher file failed");
+                            error!(
+                                checksum = job.checksum,
+                                size = job.size,
+                                ?err,
+                                "Launcher file failed"
+                            );
                             job.fail(
                                 ARCHIVE_FAILURE_MESSAGE,
                                 self.retry_interval_seconds,
@@ -94,14 +107,14 @@ impl LauncherArchiveService {
     }
 
     async fn archive_blob(&self, job: &mut LauncherBlobJob) -> AppResult<String> {
-        let mut last_error = anyhow::anyhow!("no sources for launcher blob {}", job.md5);
+        let mut last_error = anyhow::anyhow!("no sources for launcher blob {}", job.checksum);
         for (index, source) in job.sources().await?.into_iter().enumerate() {
             if index > 0 {
                 job.renew(self.claim_lease_seconds).await?;
             }
             let entry = LauncherEntry {
                 path: source.path,
-                md5: job.md5.clone(),
+                checksum: job.checksum.clone(),
                 size: job.size,
             };
             let (mut file, hash) = match self.client.download(&source.file_path, &entry).await {
@@ -128,11 +141,21 @@ impl LauncherArchiveService {
 pub(crate) async fn import_publication(
     database: &Database,
     client: &LauncherClient,
+    region: LauncherRegion,
     publication: &LauncherPublication,
     game_files_path: Option<&Path>,
 ) -> AppResult<bool> {
+    if !region.uses_game_files() {
+        return Err(crate::AppError::InvalidInput(
+            "game_files imports require CN or TW".into(),
+        ));
+    }
     if database
-        .launcher_release_exists(&publication.package_version, &publication.manifest_md5)
+        .regional_release_exists(
+            region,
+            &publication.package_version,
+            &publication.manifest_md5,
+        )
         .await?
     {
         return Ok(false);
@@ -142,20 +165,69 @@ pub(crate) async fn import_publication(
         None => client.manifest(publication).await?,
     };
     let id = database
-        .import_launcher_release(
-            &publication.package_version,
-            &publication.game_version,
-            &publication.file_path,
-            &publication.manifest_md5,
-            &ciphertext,
-            &entries,
-        )
+        .import_regional_release(&LauncherImport {
+            region,
+            package_version: &publication.package_version,
+            game_version: &publication.game_version,
+            file_path: &publication.file_path,
+            backup_file_path: None,
+            manifest_md5: &publication.manifest_md5,
+            raw_manifest: &ciphertext,
+            entries: &entries,
+        })
         .await?;
     info!(
         id,
+        region = region.code(),
         package_version = publication.package_version,
         files = entries.len(),
         "Imported PC launcher release"
     );
     Ok(true)
+}
+
+async fn import_yostar(
+    database: &Database,
+    region: LauncherRegion,
+    release: &YostarRelease,
+) -> AppResult<()> {
+    // Yostar supplies one version and no digest for the JSON document.
+    // Hash the original bytes so a reissue under the same version is kept.
+    let manifest_md5 = hex::encode(Md5::digest(&release.raw_manifest));
+    let import = LauncherImport {
+        region,
+        package_version: &release.version,
+        game_version: &release.version,
+        file_path: &release.file_path,
+        backup_file_path: release.backup_file_path.as_deref(),
+        manifest_md5: &manifest_md5,
+        raw_manifest: &release.raw_manifest,
+        entries: &release.entries,
+    };
+    if database
+        .regional_release_exists(region, &release.version, &manifest_md5)
+        .await?
+    {
+        // The CDN addresses come from their own endpoint and can change while
+        // the manifest stays the same.
+        if database.update_launcher_sources(&import).await? {
+            info!(
+                region = region.code(),
+                version = release.version,
+                file_path = release.file_path,
+                backup_file_path = release.backup_file_path,
+                "Updated PC launcher release sources"
+            );
+        }
+        return Ok(());
+    }
+    let id = database.import_regional_release(&import).await?;
+    info!(
+        id,
+        region = region.code(),
+        version = release.version,
+        files = release.entries.len(),
+        "Imported PC launcher release"
+    );
+    Ok(())
 }

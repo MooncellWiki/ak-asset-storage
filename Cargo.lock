@@ -202,6 +202,7 @@ dependencies = [
  "cbc",
  "chrono",
  "clap",
+ "crc",
  "futures",
  "hex",
  "k8s-openapi",

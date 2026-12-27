@@ -1,5 +1,5 @@
 use crate::{
-    config::AppSettings,
+    config::{AppSettings, LauncherRegion},
     database::Database,
     external::launcher::{LauncherClient, LauncherPublication},
     service::launcher_archive::import_publication,
@@ -11,6 +11,7 @@ use tracing::info;
 
 #[derive(Deserialize)]
 struct ManifestMetadata {
+    region: Option<LauncherRegion>,
     version: String,
     client_version: String,
     file_path: String,
@@ -33,6 +34,7 @@ pub async fn execute(settings: &AppSettings, metadata_paths: &[PathBuf]) -> Resu
 async fn import_metadata(database: &Database, client: &LauncherClient, path: &Path) -> Result<()> {
     let bytes = tokio::fs::read(path).await?;
     let metadata: ManifestMetadata = serde_json::from_slice(&bytes)?;
+    let region = metadata.region.unwrap_or(LauncherRegion::Cn);
     let publication = LauncherPublication {
         package_version: metadata.version,
         game_version: metadata.client_version,
@@ -43,8 +45,17 @@ async fn import_metadata(database: &Database, client: &LauncherClient, path: &Pa
     let game_files_path = metadata
         .game_files_path
         .map(|file| path.with_file_name(file));
-    if !import_publication(database, client, &publication, game_files_path.as_deref()).await? {
+    if !import_publication(
+        database,
+        client,
+        region,
+        &publication,
+        game_files_path.as_deref(),
+    )
+    .await?
+    {
         info!(
+            region = region.code(),
             package_version = publication.package_version,
             manifest_md5 = publication.manifest_md5,
             "PC launcher release already imported"

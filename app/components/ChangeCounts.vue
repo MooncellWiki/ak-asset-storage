@@ -16,7 +16,7 @@ import type { ChangeKind } from "~/common/bundles";
  */
 const props = defineProps<{ counts: Record<ChangeKind, number> }>();
 
-const ORDER: ChangeKind[] = ["add", "chg", "mov", "rem", "same"];
+const ORDER: ChangeKind[] = ["add", "chg", "mov", "rem", "unk", "same"];
 const total = computed(() =>
   ORDER.reduce((sum, kind) => sum + props.counts[kind], 0),
 );

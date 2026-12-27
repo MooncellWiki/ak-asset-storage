@@ -317,6 +317,7 @@ const CHANGE_KINDS = new Map<string, LauncherChange["kind"]>([
   ["added", "add"],
   ["modified", "chg"],
   ["deleted", "rem"],
+  ["unknown", "unk"],
   ["unchanged", "same"],
 ]);
 const route = useRoute();
@@ -341,7 +342,8 @@ interface ReleasePair {
 }
 
 const defaultPair = computed(() => {
-  const [latest, previous] = releases.value;
+  const [latest, ...older] = releases.value;
+  const previous = older.find((r) => r.region === latest?.region);
   return latest ? { from: (previous ?? latest).id, to: latest.id } : undefined;
 });
 const queryPair = computed<ReleasePair | undefined>(() => {
@@ -484,7 +486,7 @@ const noChanges = computed(
 );
 const rows = computed(() => {
   const dir = directory.value;
-  const order = { add: 0, chg: 1, mov: 2, rem: 3, same: 4 };
+  const order = { add: 0, chg: 1, mov: 2, rem: 3, unk: 4, same: 5 };
   const list = !withSubdirs.value
     ? visible.value.filter((change) => parentPath(change.path) === dir)
     : dir

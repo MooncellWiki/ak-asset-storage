@@ -65,8 +65,10 @@
           <tr v-for="release in page.releases" :key="release.id">
             <td>
               <div class="archive-progress__version">
-                {{ release.packageVersion }}
-                <small>{{ release.gameVersion }}</small>
+                {{ release.region }} {{ release.packageVersion }}
+                <small v-if="release.gameVersion !== release.packageVersion">{{
+                  release.gameVersion
+                }}</small>
               </div>
               <AkTag v-if="!release.readyAt" variant="info" size="sm" dot>
                 归档中

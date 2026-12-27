@@ -22,8 +22,13 @@ async fn validates_live_official_manifest() {
     let publication = client.latest().await.unwrap();
     let (_, entries) = client.manifest(&publication).await.unwrap();
     assert!(entries.len() > 1000);
-    assert!(entries.iter().any(|entry| entry.path.ends_with(".dll")));
-    assert!(entries.iter().any(|entry| entry.path.ends_with(".exe")));
+    for extension in ["dll", "exe"] {
+        assert!(entries.iter().any(|entry| {
+            std::path::Path::new(&entry.path)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
+        }));
+    }
     println!(
         "package={} game={} files={} bytes={}",
         publication.package_version,
@@ -126,6 +131,201 @@ async fn import(database: &Database, version: &str, manifest: &str) -> i64 {
         )
         .await
         .unwrap()
+}
+
+#[sqlx::test]
+async fn regional_publications_share_content_but_keep_their_own_manifests(pool: PgPool) {
+    use ak_asset_storage::{
+        config::LauncherRegion::{En, Jp, Kr},
+        database::launcher::LauncherImport,
+        external::launcher::yostar,
+    };
+    let db = database(&pool).await;
+    let raw = br#"{"source":"/game","file":[{"path":"//file","hash":"11051210869376104954","size":"9"}]}"#;
+    let (_, entries) = yostar::parse_manifest(raw).unwrap();
+    let digest = hex::encode(Md5::digest(raw));
+    let mut ids = Vec::new();
+    for region in [En, Jp, Kr] {
+        let release = LauncherImport {
+            region,
+            package_version: "43.0.0",
+            game_version: "43.0.0",
+            file_path: "https://primary.example/game",
+            backup_file_path: Some("https://backup.example/game"),
+            manifest_md5: &digest,
+            raw_manifest: raw,
+            entries: &entries,
+        };
+        let id = db.import_regional_release(&release).await.unwrap();
+        assert_eq!(db.import_regional_release(&release).await.unwrap(), id);
+        assert_eq!(
+            db.launcher_manifest_download(id).await.unwrap().unwrap(),
+            (region.code().to_string(), raw.to_vec())
+        );
+        let page = db
+            .list_regional_releases(Some(region), None, true, 1)
+            .await
+            .unwrap();
+        assert_eq!(page[0].id, id);
+        assert!(
+            db.list_regional_releases(Some(region), Some(id), false, 1)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        ids.push(id);
+    }
+    assert!(!db.launcher_release_exists("43.0.0", &digest).await.unwrap());
+    assert_eq!(
+        db.list_launcher_releases(None, false, 10)
+            .await
+            .unwrap()
+            .len(),
+        3
+    );
+    let job = db.claim_launcher_blob(60).await.unwrap().unwrap();
+    let sources = job.sources().await.unwrap();
+    assert_eq!(sources.len(), 2);
+    assert_eq!(sources[0].file_path, "https://primary.example/game");
+    assert_eq!(sources[1].file_path, "https://backup.example/game");
+    assert!(db.claim_launcher_blob(60).await.unwrap().is_none());
+    job.complete(&sha256::digest("123456789")).await.unwrap();
+    db.refresh_launcher_ready().await.unwrap();
+    for id in &ids {
+        assert!(
+            db.get_launcher_release(*id)
+                .await
+                .unwrap()
+                .unwrap()
+                .ready_at
+                .is_some()
+        );
+        let file = listed_file(&db, *id, "file").await;
+        assert_eq!(file.md5, None);
+        assert_eq!(file.crc64.as_deref(), Some("11051210869376104954"));
+    }
+    let diff = db.launcher_diff_files(ids[0], ids[1]).await.unwrap();
+    assert_eq!(diff[0].change, "unchanged");
+    assert_eq!(diff[0].old_crc64.as_deref(), Some("11051210869376104954"));
+    assert_eq!(diff[0].old_crc64, diff[0].new_crc64);
+    assert_eq!(diff[0].old_md5, None);
+
+    let cn = import(
+        &db,
+        "43.0.0",
+        r#"{"path":"file","size":9,"md5":"25f9e794323b453885f5181f1b624d0b"}"#,
+    )
+    .await;
+    // Only one side is archived: MD5 and CRC64 of equal bytes never match.
+    for (from, to) in [(cn, ids[0]), (ids[0], cn)] {
+        let page = db.launcher_diff(from, to, "", 10).await.unwrap();
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0].change, "unknown");
+        let files = db.launcher_diff_files(from, to).await.unwrap();
+        assert_eq!(files[0].change, "unknown");
+    }
+    let cn_job = db.claim_launcher_blob(60).await.unwrap().unwrap();
+    cn_job.complete(&sha256::digest("123456789")).await.unwrap();
+    assert!(
+        db.launcher_diff(cn, ids[0], "", 10)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let files = db.launcher_diff_files(cn, ids[0]).await.unwrap();
+    assert_eq!(files[0].change, "unchanged");
+    assert!(files[0].old_md5.is_some() && files[0].new_crc64.is_some());
+
+    // A different size is a change whatever the checksums are.
+    let resized = import(
+        &db,
+        "44.0.0",
+        r#"{"path":"file","size":8,"md5":"25d55ad283aa400af464c76d713c07ad"}"#,
+    )
+    .await;
+    let files = db.launcher_diff_files(resized, ids[0]).await.unwrap();
+    assert_eq!(files[0].change, "modified");
+    // So is different content, once both sides are archived.
+    let other = import(
+        &db,
+        "45.0.0",
+        r#"{"path":"file","size":9,"md5":"6ebe76c9fb411be97b3b0d48b791a7c9"}"#,
+    )
+    .await;
+    while let Some(job) = db.claim_launcher_blob(60).await.unwrap() {
+        job.complete(&sha256::digest("987654321")).await.unwrap();
+    }
+    let files = db.launcher_diff_files(other, ids[0]).await.unwrap();
+    assert_eq!(files[0].change, "modified");
+}
+
+#[sqlx::test]
+async fn a_known_release_follows_its_cdn_and_retries_failed_files(pool: PgPool) {
+    use ak_asset_storage::{config::LauncherRegion::Jp, database::launcher::LauncherImport};
+    let db = database(&pool).await;
+    let entry = |path: &str, crc: &str| LauncherEntry {
+        path: path.into(),
+        checksum: format!("crc64:{crc}"),
+        size: 9,
+    };
+    let entries = [entry("archived", "1"), entry("failed", "2")];
+    let release = LauncherImport {
+        region: Jp,
+        package_version: "43.0.0",
+        game_version: "43.0.0",
+        file_path: "https://old.example/game",
+        backup_file_path: None,
+        manifest_md5: &"a".repeat(32),
+        raw_manifest: b"manifest",
+        entries: &entries,
+    };
+    let id = db.import_regional_release(&release).await.unwrap();
+    while let Some(job) = db.claim_launcher_blob(60).await.unwrap() {
+        if job.checksum == entries[0].checksum {
+            job.complete(&"b".repeat(64)).await.unwrap();
+        } else {
+            job.fail("CDN gone", 3600, 0).await.unwrap();
+        }
+    }
+    let state = async || {
+        let file = listed_file(&db, id, "failed").await;
+        (file.attempts, file.retries_exhausted)
+    };
+
+    // The same addresses change nothing, so every poll cannot reset retries.
+    assert!(!db.update_launcher_sources(&release).await.unwrap());
+    assert_eq!(state().await, (1, true));
+
+    let moved = LauncherImport {
+        file_path: "https://new.example/game",
+        backup_file_path: Some("https://backup.example/game"),
+        ..release
+    };
+    assert!(db.update_launcher_sources(&moved).await.unwrap());
+    assert_eq!(state().await, (0, false));
+    let archived = listed_file(&db, id, "archived").await;
+    assert_eq!(archived.sha256.as_deref(), Some("b".repeat(64).as_str()));
+    let job = db.claim_launcher_blob(60).await.unwrap().unwrap();
+    let sources: Vec<_> = job
+        .sources()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|source| source.file_path)
+        .collect();
+    assert_eq!(
+        sources,
+        ["https://new.example/game", "https://backup.example/game"]
+    );
+    assert!(db.claim_launcher_blob(60).await.unwrap().is_none());
+
+    // A backup missing from one response keeps the known one.
+    let without_backup = LauncherImport {
+        backup_file_path: None,
+        ..moved
+    };
+    assert!(!db.update_launcher_sources(&without_backup).await.unwrap());
+    assert_eq!(job.sources().await.unwrap().len(), 2);
 }
 
 #[sqlx::test]
@@ -232,17 +432,17 @@ async fn publications_diffs_reuse_and_interrupted_claims(pool: PgPool) {
     // different blobs, and an interrupted one is reusable once it expires.
     let interrupted = db.claim_launcher_blob(1).await.unwrap().unwrap();
     let parallel = db.claim_launcher_blob(60).await.unwrap().unwrap();
-    assert_ne!(parallel.md5, interrupted.md5);
+    assert_ne!(parallel.checksum, interrupted.checksum);
     let mut renewed = db.claim_launcher_blob(60).await.unwrap().unwrap();
     renewed.renew(1).await.unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
     let mut reclaimed = Vec::new();
     while let Some(job) = db.claim_launcher_blob(60).await.unwrap() {
-        reclaimed.push(job.md5.clone());
+        reclaimed.push(job.checksum.clone());
         job.complete(&"a".repeat(64)).await.unwrap();
     }
-    assert!(reclaimed.contains(&interrupted.md5) && reclaimed.contains(&renewed.md5));
-    assert!(!reclaimed.contains(&parallel.md5));
+    assert!(reclaimed.contains(&interrupted.checksum) && reclaimed.contains(&renewed.checksum));
+    assert!(!reclaimed.contains(&parallel.checksum));
     let mut count = reclaimed.len();
     parallel.complete(&"a".repeat(64)).await.unwrap();
     count += 1;
@@ -310,7 +510,7 @@ async fn retries_back_off_from_each_failure_up_to_the_limit(pool: PgPool) {
 
     tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
     let retry = db.claim_launcher_blob(60).await.unwrap().unwrap();
-    assert_eq!(retry.md5, entry.md5);
+    assert_eq!(retry.checksum, entry.checksum);
     // Each further failure doubles the delay.
     retry.fail("still failing", 1, 2).await.unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
@@ -343,7 +543,11 @@ async fn a_new_publication_retries_content_that_failed_before(pool: PgPool) {
     // Every source of both blobs is gone: one has run out of retries, the
     // other backs off for an hour.
     while let Some(job) = db.claim_launcher_blob(60).await.unwrap() {
-        let max_retries = if job.md5 == waiting.md5 { 0 } else { 3 };
+        let max_retries = if job.checksum == waiting.checksum {
+            0
+        } else {
+            3
+        };
         job.fail("source gone", 3600, max_retries).await.unwrap();
     }
     assert!(listed_file(&db, old, &waiting.path).await.retries_exhausted);
@@ -360,8 +564,8 @@ async fn a_new_publication_retries_content_that_failed_before(pool: PgPool) {
     assert!(!file.retries_exhausted);
     let job = db.claim_launcher_blob(60).await.unwrap().unwrap();
     assert_eq!(
-        (job.md5.as_str(), job.size),
-        (waiting.md5.as_str(), waiting.size)
+        (job.checksum.as_str(), job.size),
+        (waiting.checksum.as_str(), waiting.size)
     );
     // Content the publication does not list keeps its backoff.
     assert!(db.claim_launcher_blob(60).await.unwrap().is_none());
@@ -411,7 +615,7 @@ mod archival {
     use aes::cipher::{BlockModeEncrypt, KeyIvInit, block_padding::Pkcs7};
     use ak_asset_storage::{
         api::{AppState, build_router},
-        config::{AppSettings, S3Config},
+        config::{AppSettings, LauncherRegion, S3Config},
         external::{launcher::LauncherClient, s3::S3Storage},
         service::launcher_archive::LauncherArchiveService,
     };
@@ -431,7 +635,7 @@ mod archival {
         collections::HashMap,
         sync::{
             Arc, Mutex,
-            atomic::{AtomicBool, Ordering},
+            atomic::{AtomicBool, AtomicUsize, Ordering},
         },
         time::Duration,
     };
@@ -580,7 +784,7 @@ mod archival {
         ] {
             let entry = LauncherEntry {
                 path: path.into(),
-                md5: hex::encode(Md5::digest(bytes)),
+                checksum: hex::encode(Md5::digest(bytes)),
                 size: i64::try_from(bytes.len()).unwrap(),
             };
             let ciphertext = encrypt(&serde_json::to_string(&entry).unwrap());
@@ -612,6 +816,202 @@ mod archival {
         }
         assert_eq!(stored_blob(&sha256::digest(bytes)).await, bytes);
         upstream_task.abort();
+    }
+
+    #[sqlx::test]
+    async fn cn_and_tw_discover_the_same_package_independently(pool: PgPool) {
+        use ak_asset_storage::config::LauncherRegion::{Cn, Tw};
+
+        let db = database(&pool).await;
+        let ciphertext = encrypt(OLD);
+        let state = Arc::new(Upstream {
+            latest: Mutex::new(serde_json::Value::Null),
+            files: HashMap::from([("shared/game_files".into(), ciphertext.clone())]),
+            requests: Mutex::new(HashMap::new()),
+            corrupt: AtomicBool::new(false),
+            stall: AtomicBool::new(false),
+        });
+        let tw = |State(state): State<Arc<Upstream>>, Json(body): Json<serde_json::Value>| async move {
+            let request = &body["proxy_reqs"][0];
+            assert_eq!(request["kind"], "get_latest_game");
+            assert_eq!(
+                request["get_latest_game_req"],
+                serde_json::json!({
+                    "appcode": "uiCaUeGDB2htwXSv", "launcher_appcode": "TiaytKBUIEdoEwRT",
+                    "channel": "6", "sub_channel": "6", "version": ""
+                })
+            );
+            Json(state.latest.lock().unwrap().clone())
+        };
+        let (base, task) = serve(
+            Router::new()
+                .route("/cn", post(latest))
+                .route("/tw", post(tw))
+                .route("/{*path}", get(file))
+                .with_state(state.clone()),
+        )
+        .await;
+        *state.latest.lock().unwrap() = publication(&base, "74.0.1", "shared", &ciphertext);
+        let config = LauncherConfig {
+            regions: vec![Cn, Tw],
+            latest_url: format!("{base}/cn"),
+            tw_latest_url: format!("{base}/tw"),
+            ..LauncherConfig::default()
+        };
+        let service = LauncherArchiveService::new(
+            &config,
+            db.clone(),
+            S3Storage::new(&storage_config()).unwrap(),
+        )
+        .unwrap();
+        for region in [Cn, Tw, Cn, Tw] {
+            service.discover(region).await.unwrap();
+        }
+        assert_eq!(state.requests.lock().unwrap()["shared/game_files"], 2);
+        let mut ids = Vec::new();
+        for region in config.regions {
+            let page = db
+                .list_regional_releases(Some(region), None, false, 10)
+                .await
+                .unwrap();
+            assert_eq!(page.len(), 1);
+            assert_eq!(page[0].region, region.code());
+            assert_eq!(
+                db.launcher_manifest(page[0].id).await.unwrap().unwrap(),
+                ciphertext
+            );
+            ids.push(page[0].id);
+        }
+        assert_ne!(ids[0], ids[1]);
+        assert!(
+            db.launcher_diff(ids[0], ids[1], "", 100)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        task.abort();
+    }
+
+    #[sqlx::test]
+    async fn an_unresponsive_region_does_not_delay_the_others(pool: PgPool) {
+        use ak_asset_storage::config::LauncherRegion::{Cn, Tw};
+
+        let db = database(&pool).await;
+        let old = encrypt(OLD);
+        let new = encrypt(NEW);
+        let state = Arc::new(Upstream {
+            latest: Mutex::new(serde_json::Value::Null),
+            files: HashMap::from([
+                ("old/game_files".into(), old.clone()),
+                ("new/game_files".into(), new.clone()),
+            ]),
+            requests: Mutex::new(HashMap::new()),
+            corrupt: AtomicBool::new(false),
+            stall: AtomicBool::new(false),
+        });
+        let cn_requests = Arc::new(AtomicUsize::new(0));
+        let hang = {
+            let cn_requests = cn_requests.clone();
+            move || {
+                cn_requests.fetch_add(1, Ordering::SeqCst);
+                std::future::pending::<StatusCode>()
+            }
+        };
+        let (base, upstream) = serve(
+            Router::new()
+                .route("/cn", post(hang))
+                .route("/tw", post(latest))
+                .route("/{*path}", get(file))
+                .with_state(state.clone()),
+        )
+        .await;
+        *state.latest.lock().unwrap() = publication(&base, "78.0.0", "old", &old);
+        let config = LauncherConfig {
+            regions: vec![Cn, Tw],
+            latest_url: format!("{base}/cn"),
+            tw_latest_url: format!("{base}/tw"),
+            ..LauncherConfig::default()
+        };
+        let service = LauncherArchiveService::new(
+            &config,
+            db.clone(),
+            S3Storage::new(&storage_config()).unwrap(),
+        )
+        .unwrap();
+        let mut worker = JoinSet::new();
+        worker.spawn(async move {
+            ak_asset_storage::worker::launcher::run(&service, Duration::from_millis(50)).await;
+        });
+        let releases = async |count: usize| {
+            tokio::time::timeout(Duration::from_secs(10), async {
+                while db
+                    .list_regional_releases(Some(Tw), None, false, 10)
+                    .await
+                    .unwrap()
+                    .len()
+                    < count
+                {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("TW should keep polling while CN hangs");
+        };
+        releases(1).await;
+        // Published after the first round, so only a later poll can find it.
+        *state.latest.lock().unwrap() = publication(&base, "79.0.0", "new", &new);
+        releases(2).await;
+        assert_eq!(cn_requests.load(Ordering::SeqCst), 1);
+        worker.shutdown().await;
+        upstream.abort();
+    }
+
+    #[sqlx::test]
+    #[ignore = "reads the live GRYPHLINK TW manifest and small client files"]
+    async fn validates_live_tw_manifest(pool: PgPool) {
+        use ak_asset_storage::config::LauncherRegion::Tw;
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let db = database(&pool).await;
+        let config = LauncherConfig {
+            regions: vec![Tw],
+            ..LauncherConfig::default()
+        };
+        let service = LauncherArchiveService::new(
+            &config,
+            db.clone(),
+            S3Storage::new(&storage_config()).unwrap(),
+        )
+        .unwrap();
+        service.discover(Tw).await.unwrap();
+        let page = db.list_launcher_releases(None, false, 2).await.unwrap();
+        assert_eq!(page.len(), 1);
+        let release = &page[0];
+        assert_eq!(release.region, "TW");
+        assert!(release.file_path.starts_with("https://ak-tw.hg-cdn.com/"));
+        let bytes = db.launcher_manifest(release.id).await.unwrap().unwrap();
+        let entries = decrypt_manifest(
+            &bytes,
+            &release.manifest_md5,
+            &config.aes_key,
+            &config.aes_iv,
+        )
+        .unwrap();
+        assert_eq!(i64::try_from(entries.len()).unwrap(), release.total_files);
+        for path in ["Arknights_Data/app.info", "Arknights_Data/boot.config"] {
+            let entry = entries
+                .iter()
+                .find(|e| e.path == path && e.size < 8192)
+                .unwrap();
+            service
+                .client
+                .download(&release.file_path, entry)
+                .await
+                .unwrap();
+        }
+        println!(
+            "TW package={} game={} files={} bytes={}",
+            release.package_version, release.game_version, release.total_files, release.total_bytes
+        );
     }
 
     #[sqlx::test]
@@ -680,7 +1080,8 @@ mod archival {
         );
 
         std::fs::remove_file(local_game_files).unwrap();
-        let remote = metadata("79.0.0", &hex::encode(Md5::digest(&remote_ciphertext)));
+        let mut remote = metadata("79.0.0", &hex::encode(Md5::digest(&remote_ciphertext)));
+        remote["region"] = "TW".into();
         std::fs::write(&remote_metadata, remote.to_string()).unwrap();
         let resumed = run().output().await.unwrap();
         assert!(
@@ -691,6 +1092,8 @@ mod archival {
         let releases = db.list_launcher_releases(None, false, 100).await.unwrap();
         assert_eq!(releases.len(), 2);
         let new = &releases[0];
+        assert_eq!(old.region, "CN");
+        assert_eq!(new.region, "TW");
         assert_eq!(new.package_version, "79.0.0");
         assert_eq!(new.total_files, 4);
         assert_eq!(new.archived_files, 0);
@@ -738,7 +1141,7 @@ mod archival {
         let archived = db.claim_launcher_blob(600).await.unwrap().unwrap();
         let archived_path = &entries
             .iter()
-            .find(|entry| entry.md5 == archived.md5)
+            .find(|entry| entry.checksum == archived.checksum)
             .unwrap()
             .path;
         let archived_hash = "b".repeat(64);
@@ -746,7 +1149,7 @@ mod archival {
         let backoff = db.claim_launcher_blob(600).await.unwrap().unwrap();
         let backoff_path = &entries
             .iter()
-            .find(|entry| entry.md5 == backoff.md5)
+            .find(|entry| entry.checksum == backoff.checksum)
             .unwrap()
             .path;
         backoff.fail("waiting", 600, 1).await.unwrap();
@@ -755,7 +1158,7 @@ mod archival {
         // The empty file uses a single S3 PUT, which the local stub can reject.
         let empty = LauncherEntry {
             path: "empty".into(),
-            md5: hex::encode(Md5::digest(b"")),
+            checksum: hex::encode(Md5::digest(b"")),
             size: 0,
         };
         let release = db
@@ -829,7 +1232,7 @@ mod archival {
         upstream.abort();
     }
 
-    /// This test uses a disposable SQLx database, a fake launcher, and the
+    /// This test uses a disposable `SQLx` database, a fake launcher, and the
     /// existing local development S3 bucket; no real game files are downloaded.
     #[sqlx::test]
     #[ignore = "requires development S3 on localhost:31000 (arknights-assets, torappu/torappu123)"]
@@ -887,8 +1290,8 @@ mod archival {
             max_retries: 3,
             claim_lease_seconds: 2,
         };
-        service.discover().await.unwrap();
-        service.discover().await.unwrap();
+        service.discover(LauncherRegion::Cn).await.unwrap();
+        service.discover(LauncherRegion::Cn).await.unwrap();
         assert!(
             db.query_versions().await.unwrap().is_empty(),
             "PC discovery must not create Android versions"
@@ -906,7 +1309,7 @@ mod archival {
         );
         *upstream.latest.lock().unwrap() = publication(&base, "79.0.0", "new", &new_ciphertext);
         upstream.corrupt.store(true, Ordering::SeqCst);
-        service.discover().await.unwrap();
+        service.discover(LauncherRegion::Cn).await.unwrap();
         let new = db.list_launcher_releases(None, false, 100).await.unwrap()[0].id;
         assert_eq!(db.launcher_diff(old, new, "", 100).await.unwrap().len(), 5);
         service.archive_pending().await.unwrap();
@@ -934,7 +1337,7 @@ mod archival {
         .await
         .unwrap();
         *upstream.latest.lock().unwrap() = publication(&base, "80.0.0", "next", &next_ciphertext);
-        service.discover().await.unwrap();
+        service.discover(LauncherRegion::Cn).await.unwrap();
         assert_eq!(
             db.list_launcher_releases(None, false, 100)
                 .await
@@ -1003,7 +1406,7 @@ mod archival {
             assert_eq!(hash, sha256::digest(expected));
             let bytes = stored_blob(&hash).await;
             assert_eq!(bytes, expected);
-            assert_eq!(hex::encode(Md5::digest(&bytes)), file.md5);
+            assert_eq!(hex::encode(Md5::digest(&bytes)), file.md5.unwrap());
         }
         let manifest = http
             .get(format!("{api}/api/v1/launcher/releases/{old}/manifest"))
@@ -1035,5 +1438,115 @@ mod archival {
         );
         api_task.abort();
         upstream_task.abort();
+    }
+    #[sqlx::test]
+    #[ignore = "requires development S3 on localhost:31000"]
+    async fn archives_yostar_from_backup_after_crc_failure(pool: PgPool) {
+        use ak_asset_storage::{
+            config::LauncherRegion, database::launcher::LauncherImport, external::launcher::yostar,
+        };
+        let db = database(&pool).await;
+        let upstream = Arc::new(Upstream {
+            latest: Mutex::new(serde_json::Value::Null),
+            files: HashMap::from([
+                ("main/test".into(), b"123456780".to_vec()),
+                ("backup/test".into(), b"123456789".to_vec()),
+            ]),
+            requests: Mutex::new(HashMap::new()),
+            corrupt: AtomicBool::new(false),
+            stall: AtomicBool::new(false),
+        });
+        let (base, task) = serve(
+            Router::new()
+                .route("/{*path}", get(file))
+                .with_state(upstream.clone()),
+        )
+        .await;
+        let raw = br#"{"source":"/game","file":[{"path":"//test","hash":"11051210869376104954","size":"9"}]}"#;
+        let (_, entries) = yostar::parse_manifest(raw).unwrap();
+        let release = LauncherImport {
+            region: LauncherRegion::En,
+            package_version: "043.0.0",
+            game_version: "043.0.0",
+            file_path: &format!("{base}/main"),
+            backup_file_path: Some(&format!("{base}/backup")),
+            manifest_md5: &hex::encode(Md5::digest(raw)),
+            raw_manifest: raw,
+            entries: &entries,
+        };
+        let id = db.import_regional_release(&release).await.unwrap();
+        let service = LauncherArchiveService::new(
+            &LauncherConfig::default(),
+            db.clone(),
+            S3Storage::new(&storage_config()).unwrap(),
+        )
+        .unwrap();
+        service.archive_pending().await.unwrap();
+        let hash = listed_file(&db, id, "test").await.sha256.unwrap();
+        assert_eq!(hash, sha256::digest("123456789"));
+        assert_eq!(stored_blob(&hash).await, b"123456789");
+        assert!(
+            db.get_launcher_release(id)
+                .await
+                .unwrap()
+                .unwrap()
+                .ready_at
+                .is_some()
+        );
+        let requests = upstream.requests.lock().unwrap().clone();
+        assert_eq!(requests["main/test"], 1);
+        assert_eq!(requests["backup/test"], 1);
+        task.abort();
+    }
+
+    #[sqlx::test]
+    #[ignore = "reads all three public Yostar manifests and a small file per region"]
+    async fn validates_live_yostar_manifests(pool: PgPool) {
+        use ak_asset_storage::config::LauncherRegion::{En, Jp, Kr};
+
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let db = database(&pool).await;
+        let config = LauncherConfig {
+            regions: vec![Kr, Jp, En],
+            ..LauncherConfig::default()
+        };
+        let service = LauncherArchiveService::new(
+            &config,
+            db.clone(),
+            S3Storage::new(&storage_config()).unwrap(),
+        )
+        .unwrap();
+        service.discover(LauncherRegion::Cn).await.unwrap();
+        for region in config.regions {
+            let releases = db
+                .list_regional_releases(Some(region), None, false, 2)
+                .await
+                .unwrap();
+            assert_eq!(releases.len(), 1);
+            let release = &releases[0];
+            assert_eq!(release.region, region.code());
+            let bytes = db.launcher_manifest(release.id).await.unwrap().unwrap();
+            assert_eq!(hex::encode(Md5::digest(&bytes)), release.manifest_md5);
+            let (_, entries) =
+                ak_asset_storage::external::launcher::yostar::parse_manifest(&bytes).unwrap();
+            assert_eq!(i64::try_from(entries.len()).unwrap(), release.total_files);
+            let sample = entries
+                .iter()
+                .find(|e| e.path.ends_with("vk_swiftshader_icd.json") && e.size < 4096)
+                .unwrap();
+            service
+                .client
+                .download(&release.file_path, sample)
+                .await
+                .unwrap();
+            println!(
+                "{} {} files={} bytes={} sample={}",
+                release.region,
+                release.package_version,
+                release.total_files,
+                release.total_bytes,
+                sample.path
+            );
+        }
     }
 }

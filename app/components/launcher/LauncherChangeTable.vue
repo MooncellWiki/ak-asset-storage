@@ -76,7 +76,7 @@ export type LauncherChange = components["schemas"]["LauncherDiff"] & {
 
 /**
  * Compact, scannable PC client file table matching the Android diff table.
- * Full old/new sizes, MD5 hashes, and download actions live in LauncherFileDetail.
+ * Full old/new sizes, checksums, and download actions live in LauncherFileDetail.
  */
 const props = defineProps<{
   changes: LauncherChange[];
@@ -116,6 +116,7 @@ const rows = computed(() =>
     &.is-add > td:first-child,
     &.is-chg > td:first-child,
     &.is-rem > td:first-child,
+    &.is-unk > td:first-child,
     &.is-same > td:first-child {
       box-shadow: inset 3px 0 var(--_c);
     }

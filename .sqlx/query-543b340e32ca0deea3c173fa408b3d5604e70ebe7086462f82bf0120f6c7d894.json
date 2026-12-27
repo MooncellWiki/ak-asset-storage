@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE launcher_releases r SET ready_at = now() WHERE ready_at IS NULL AND NOT EXISTS (SELECT 1 FROM launcher_entries e JOIN launcher_blobs b USING (checksum, size) WHERE e.release_id = r.id AND b.sha256 IS NULL)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "543b340e32ca0deea3c173fa408b3d5604e70ebe7086462f82bf0120f6c7d894"
+}

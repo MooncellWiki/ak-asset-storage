@@ -1,0 +1,85 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT coalesce(o.path, n.path) AS \"path!\",\n            CASE WHEN o.path IS NULL THEN 'added' WHEN n.path IS NULL THEN 'deleted'\n                WHEN (o.content, o.size) = (n.content, n.size) THEN 'unchanged'\n                WHEN o.size = n.size AND (o.sha256 IS NULL OR n.sha256 IS NULL)\n                    AND (o.checksum LIKE 'crc64:%') <> (n.checksum LIKE 'crc64:%') THEN 'unknown'\n                ELSE 'modified' END AS \"change!\",\n            CASE WHEN o.checksum NOT LIKE 'crc64:%' THEN o.checksum END AS \"old_md5?\",\n            CASE WHEN o.checksum LIKE 'crc64:%' THEN substr(o.checksum, 7) END AS \"old_crc64?\", o.size AS \"old_size?\",\n            CASE WHEN n.checksum NOT LIKE 'crc64:%' THEN n.checksum END AS \"new_md5?\",\n            CASE WHEN n.checksum LIKE 'crc64:%' THEN substr(n.checksum, 7) END AS \"new_crc64?\", n.size AS \"new_size?\"\n            FROM (SELECT path, checksum, size, sha256, coalesce(sha256, checksum) AS content\n                  FROM launcher_entries JOIN launcher_blobs USING (checksum, size) WHERE release_id = $1) o\n            FULL JOIN (SELECT path, checksum, size, sha256, coalesce(sha256, checksum) AS content\n                       FROM launcher_entries JOIN launcher_blobs USING (checksum, size) WHERE release_id = $2) n USING (path)\n            WHERE $3::text IS NULL OR ((o.content, o.size) IS DISTINCT FROM (n.content, n.size) AND coalesce(o.path, n.path) > $3)\n            ORDER BY coalesce(o.path, n.path) LIMIT $4",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "path!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "change!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "old_md5?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "old_crc64?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "old_size?",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "launcher_entries",
+            "name": "size"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "new_md5?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "new_crc64?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "new_size?",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "launcher_entries",
+            "name": "size"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      false,
+      null,
+      null,
+      false
+    ]
+  },
+  "hash": "ca635ce9e006580919020c1da351ed668b261582e76d081cd4f4045159bf1be9"
+}

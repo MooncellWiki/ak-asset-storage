@@ -1,7 +1,7 @@
 <template>
   <div
     class="kinds"
-    :class="{ 'kinds--moves': showMoves }"
+    :class="{ 'kinds--five': kinds.length > 4 }"
     role="group"
     aria-label="变更类型"
   >
@@ -37,9 +37,14 @@ const props = defineProps<{
 }>();
 const model = defineModel<Record<ChangeKind, boolean>>({ required: true });
 
-const KINDS: ChangeKind[] = ["add", "chg", "mov", "rem", "same"];
+const KINDS: ChangeKind[] = ["add", "chg", "mov", "rem", "unk", "same"];
 const kinds = computed(() =>
-  KINDS.filter((kind) => kind !== "mov" || props.showMoves),
+  KINDS.filter((kind) => {
+    if (kind === "mov") return props.showMoves;
+    // Rare: only while comparing PC regions that are still being archived.
+    if (kind === "unk") return !!props.counts?.unk;
+    return true;
+  }),
 );
 </script>
 
@@ -126,7 +131,7 @@ const kinds = computed(() =>
   }
 
   @media (max-width: 479px) {
-    &--moves {
+    &--five {
       display: grid;
       grid-template-columns: repeat(3, 1fr);
       flex-basis: 100%;
@@ -146,7 +151,7 @@ const kinds = computed(() =>
   }
 
   @media (max-width: 359px) {
-    &:not(.kinds--moves) {
+    &:not(.kinds--five) {
       display: grid;
       grid-template-columns: repeat(2, 1fr);
       flex-basis: 100%;

@@ -2,8 +2,11 @@ import { client } from "./client";
 import type { components } from "./schema";
 
 export type Bundle = components["schemas"]["BundleDetails"];
-/** `same`: on both sides with the same content, listed only on request. */
-export type ChangeKind = "add" | "chg" | "mov" | "rem" | "same";
+/**
+ * `same`: on both sides with the same content, listed only on request.
+ * `unk`: PC files whose content cannot be compared until both are archived.
+ */
+export type ChangeKind = "add" | "chg" | "mov" | "rem" | "unk" | "same";
 
 export type Change = { path: string } & (
   | { kind: "add"; old?: never; new: Bundle }
@@ -16,6 +19,7 @@ export const KIND_LETTER: Record<ChangeKind, string> = {
   chg: "M",
   mov: "R",
   rem: "D",
+  unk: "?",
   same: "=",
 };
 export const KIND_LABEL: Record<ChangeKind, string> = {
@@ -23,6 +27,7 @@ export const KIND_LABEL: Record<ChangeKind, string> = {
   chg: "修改",
   mov: "移动",
   rem: "删除",
+  unk: "待确认",
   same: "未变更",
 };
 

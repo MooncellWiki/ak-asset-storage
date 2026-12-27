@@ -18,6 +18,7 @@ use utoipa_scalar::{Scalar, Servable};
 
 #[derive(OpenApi)]
 #[openapi(
+    components(schemas(crate::config::LauncherRegion)),
     tags(
         (name = "version", description = "Version management endpoints"),
         (name = "bundle", description = "Bundle management endpoints"),
@@ -295,7 +296,7 @@ mod tests {
         ]
         .map(|(path, digest_digit)| LauncherEntry {
             path: path.into(),
-            md5: digest_digit.repeat(32),
+            checksum: digest_digit.repeat(32),
             size: 1,
         });
         let newest = db
@@ -310,12 +311,12 @@ mod tests {
             .await
             .unwrap();
         let archived = db.claim_launcher_blob(60).await.unwrap().unwrap();
-        assert_eq!(archived.md5, entries[0].md5);
+        assert_eq!(archived.checksum, entries[0].checksum);
         let sha256 = format!("1234{}", "0".repeat(60));
         archived.complete(&sha256).await.unwrap();
         // Existing archives can contain worker diagnostics recorded by older versions.
         let failed = db.claim_launcher_blob(60).await.unwrap().unwrap();
-        assert_eq!(failed.md5, entries[1].md5);
+        assert_eq!(failed.checksum, entries[1].checksum);
         failed
             .fail("private storage diagnostic", 60, 0)
             .await
@@ -390,6 +391,93 @@ mod tests {
 
         let missing = files(json!({"release_id": i64::MAX})).await;
         assert_eq!(missing["result"]["isError"], true, "{missing}");
+    }
+
+    #[sqlx::test]
+    async fn regional_releases_are_filterable_and_serve_the_original_manifest(pool: sqlx::PgPool) {
+        use crate::{
+            config::LauncherRegion, database::launcher::LauncherImport, external::launcher::yostar,
+        };
+        if !binaries_available_for_tests() {
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let state = mcp_test_state(&pool, &temp).await;
+        let raw = br#"{"source":"/game","file":[{"path":"//test","hash":"0","size":"0"}]}"#;
+        let (_, entries) = yostar::parse_manifest(raw).unwrap();
+        let id = state
+            .database
+            .import_regional_release(&LauncherImport {
+                region: LauncherRegion::En,
+                package_version: "043.0.0",
+                game_version: "043.0.0",
+                file_path: "https://example.com/game",
+                backup_file_path: None,
+                manifest_md5: &"f".repeat(32),
+                raw_manifest: raw,
+                entries: &entries,
+            })
+            .await
+            .unwrap();
+        let tw_bytes = include_bytes!("../../tests/fixtures/launcher/game_files");
+        let tw_entries = crate::external::launcher::parse_manifest(include_str!(
+            "../../tests/fixtures/launcher/old.jsonl"
+        ))
+        .unwrap();
+        let tw = state
+            .database
+            .import_regional_release(&LauncherImport {
+                region: LauncherRegion::Tw,
+                package_version: "74.0.1",
+                game_version: "37.7.41",
+                file_path: "https://example.com/tw",
+                backup_file_path: None,
+                manifest_md5: &"e".repeat(32),
+                raw_manifest: tw_bytes,
+                entries: &tw_entries,
+            })
+            .await
+            .unwrap();
+        let router = build_router(state);
+        let req = Request::get("/api/v1/launcher/releases?region=EN")
+            .body(Body::empty())
+            .unwrap();
+        let page = request_json(&router, req).await;
+        assert_eq!(page["releases"][0]["region"], "EN");
+        assert_eq!(page["releases"][0]["packageVersion"], "043.0.0");
+        let kr = mcp_call_json(
+            &mcp_call(&router, "list_launcher_releases", json!({"region":"KR"})).await,
+        );
+        assert_eq!(kr["releases"], json!([]));
+        let tw_page = mcp_call_json(
+            &mcp_call(&router, "list_launcher_releases", json!({"region":"TW"})).await,
+        );
+        assert_eq!(tw_page["releases"][0]["id"], tw);
+        let req = Request::get(format!("/api/v1/launcher/releases/{tw}/manifest"))
+            .body(Body::empty())
+            .unwrap();
+        let response = router.clone().oneshot(req).await.unwrap();
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            "application/octet-stream"
+        );
+        assert_eq!(
+            response.headers()[header::CONTENT_DISPOSITION],
+            "attachment; filename=\"game_files\""
+        );
+        assert_eq!(
+            to_bytes(response.into_body(), 1024).await.unwrap().as_ref(),
+            tw_bytes
+        );
+        let req = Request::get(format!("/api/v1/launcher/releases/{id}/manifest"))
+            .body(Body::empty())
+            .unwrap();
+        let response = router.oneshot(req).await.unwrap();
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+        assert_eq!(
+            to_bytes(response.into_body(), 1024).await.unwrap().as_ref(),
+            raw
+        );
     }
 
     #[sqlx::test]

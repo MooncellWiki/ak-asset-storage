@@ -5,6 +5,7 @@ use crate::{
         error::{WebError, WebResult},
         middleware::Uncompressed,
     },
+    config::LauncherRegion,
     database::{
         Database,
         launcher::{LauncherDiff, LauncherFile, LauncherRelease},
@@ -22,6 +23,8 @@ use utoipa::{IntoParams, ToSchema};
 
 #[derive(Debug, Deserialize, IntoParams, JsonSchema)]
 pub struct ReleaseQuery {
+    /// Restrict to one PC region (CN, TW, KR, JP or EN).
+    pub region: Option<LauncherRegion>,
     pub before: Option<i64>,
     pub limit: Option<u32>,
     /// Only include releases whose archive is incomplete.
@@ -105,7 +108,8 @@ pub(super) async fn list_releases_page(
 ) -> AppResult<ReleasePage> {
     let limit = page_limit(query.limit)?;
     let mut releases = database
-        .list_launcher_releases(
+        .list_regional_releases(
+            query.region,
             query.before,
             query.pending.unwrap_or(false),
             i64::try_from(limit + 1).unwrap_or(201),
@@ -207,22 +211,26 @@ pub async fn diff_files(
     ))
 }
 
-#[utoipa::path(get, path = "/launcher/releases/{id}/manifest", tag = "launcher", responses((status = 200, description = "Original encrypted game_files"), (status = 404)))]
+#[utoipa::path(get, path = "/launcher/releases/{id}/manifest", tag = "launcher", responses((status = 200, description = "Original CN/TW game_files or Yostar JSON manifest"), (status = 404)))]
 pub async fn manifest(State(state): State<AppState>, Path(id): Path<i64>) -> WebResult<Response> {
-    let bytes = state
+    let (region, bytes) = state
         .database
-        .launcher_manifest(id)
+        .launcher_manifest_download(id)
         .await?
         .ok_or(WebError::NotFound)?;
-    // Ciphertext does not compress; keep its length for download progress.
+    let (mime, disposition) = if matches!(region.as_str(), "CN" | "TW") {
+        (
+            "application/octet-stream",
+            "attachment; filename=\"game_files\"",
+        )
+    } else {
+        ("application/json", "attachment; filename=\"manifest.json\"")
+    };
     Ok((
         Extension(Uncompressed),
         [
-            (header::CONTENT_TYPE, "application/octet-stream"),
-            (
-                header::CONTENT_DISPOSITION,
-                "attachment; filename=\"game_files\"",
-            ),
+            (header::CONTENT_TYPE, mime),
+            (header::CONTENT_DISPOSITION, disposition),
         ],
         bytes,
     )

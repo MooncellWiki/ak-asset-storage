@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT EXISTS(SELECT 1 FROM launcher_releases WHERE package_version = $1 AND manifest_md5 = $2) AS \"exists!\"",
+  "query": "SELECT EXISTS(SELECT 1 FROM launcher_releases WHERE region = $1 AND package_version = $2 AND manifest_md5 = $3) AS \"exists!\"",
   "describe": {
     "columns": [
       {
@@ -13,6 +13,7 @@
     "parameters": {
       "Left": [
         "Text",
+        "Text",
         "Text"
       ]
     },
@@ -20,5 +21,5 @@
       null
     ]
   },
-  "hash": "beee9050ceaebd6dc28469680904c03c4a7aabd785a9346bbac93990772351ab"
+  "hash": "4cb74fbd369c9e437d039d86bdc0313353bbfb9ed9a0fc596f1fa62029b5231e"
 }

@@ -528,10 +528,17 @@ export interface components {
             ok: boolean;
         };
         LauncherDiff: {
+            /**
+             * @description `added`, `deleted`, `modified`, `unchanged` or `unknown`. `unknown`: the
+             *     sizes match, but the releases use different checksum algorithms and the
+             *     file is not archived on both sides yet.
+             */
             change: string;
+            newCrc64?: string | null;
             newMd5?: string | null;
             /** Format: int64 */
             newSize?: number | null;
+            oldCrc64?: string | null;
             oldMd5?: string | null;
             /** Format: int64 */
             oldSize?: number | null;
@@ -540,8 +547,9 @@ export interface components {
         LauncherFile: {
             /** Format: int32 */
             attempts: number;
+            crc64?: string | null;
             lastError?: string | null;
-            md5: string;
+            md5?: string | null;
             path: string;
             /** @description Failed every retry. A worker restart or a new publication listing this content requeues it. */
             retriesExhausted: boolean;
@@ -549,6 +557,8 @@ export interface components {
             /** Format: int64 */
             size: number;
         };
+        /** @enum {string} */
+        LauncherRegion: "CN" | "TW" | "KR" | "JP" | "EN";
         LauncherRelease: {
             /** Format: int64 */
             archivedBytes: number;
@@ -564,6 +574,7 @@ export interface components {
             packageVersion: string;
             /** Format: date-time */
             readyAt?: string | null;
+            region: components["schemas"]["LauncherRegion"];
             /** Format: int64 */
             totalBytes: number;
             /** Format: int64 */
@@ -1001,6 +1012,8 @@ export interface operations {
     list_releases: {
         parameters: {
             query?: {
+                /** @description Restrict to one PC region (CN, TW, KR, JP or EN). */
+                region?: components["schemas"]["LauncherRegion"] | null;
                 before?: number | null;
                 limit?: number | null;
                 /** @description Only include releases whose archive is incomplete. */
@@ -1105,7 +1118,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Original encrypted game_files */
+            /** @description Original CN/TW game_files or Yostar JSON manifest */
             200: {
                 headers: {
                     [name: string]: unknown;
