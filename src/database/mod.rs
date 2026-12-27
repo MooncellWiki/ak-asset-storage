@@ -7,6 +7,7 @@ pub mod model;
 pub mod row;
 pub mod story_explorer;
 pub mod story_usage;
+pub(crate) mod torappu_jobs;
 pub mod version;
 
 use crate::{AppError, AppResult, config::DatabaseConfig};
@@ -19,7 +20,16 @@ pub struct Database {
     pool: PgPool,
 }
 
+fn db_error(err: sqlx::Error) -> AppError {
+    AppError::ExternalService(err.into())
+}
+
 impl Database {
+    #[cfg(test)]
+    pub(crate) const fn from_test_pool(pool: PgPool) -> Self {
+        Self { pool }
+    }
+
     pub async fn connect(config: &DatabaseConfig) -> AppResult<Self> {
         let mut options = PgPoolOptions::new();
         if let Some(max_connections) = config.max_connections {

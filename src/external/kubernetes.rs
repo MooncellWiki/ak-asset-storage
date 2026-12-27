@@ -1,6 +1,7 @@
 use crate::{
     AppError, AppResult,
-    config::{KubernetesConfig, KubernetesVolumeMount},
+    config::{KubernetesConfig, KubernetesVolumeMount, LauncherRegion},
+    database::torappu_jobs::{Extraction, TorappuJob},
 };
 use anyhow::anyhow;
 use k8s_openapi::api::batch::v1::Job;
@@ -29,6 +30,7 @@ const JOB_DELETION_POLL_INTERVAL_SECS: u64 = 1;
 /// precondition conflict on delete, or 409 on create) before giving up.
 const LAUNCH_CONTENTION_RETRIES: usize = 3;
 const MANAGED_BY_LABEL: &str = "app.kubernetes.io/managed-by";
+const QUEUE_ID: &str = "ak-asset-storage.prts.wiki/queue-id";
 /// Fixed so the container name stays a valid DNS-1123 label whatever the
 /// (DNS subdomain) Job name is.
 const CONTAINER_NAME: &str = "extractor";
@@ -72,8 +74,6 @@ impl KubernetesClient {
         include: Option<&str>,
         exclude: Option<&str>,
     ) -> AppResult<String> {
-        let job_name = self.config.job_name.as_str();
-        let jobs: Api<Job> = Api::namespaced(self.client.clone(), &self.config.namespace);
         // Built before touching the cluster so a config error fails the
         // launch without deleting the previous finished Job and its status.
         // Image pulls, node-level registry credentials and retries are
@@ -86,6 +86,35 @@ impl KubernetesClient {
             include,
             exclude,
         )?;
+        self.submit(&job).await
+    }
+
+    pub(crate) async fn submit_queued(&self, request: &TorappuJob) -> AppResult<String> {
+        let mut job = match &request.extraction {
+            Extraction::GameData(region) => build_gamedata_job(&self.config, *region)?,
+            Extraction::Android {
+                client,
+                res,
+                previous_client,
+                previous_res,
+            } => build_job(
+                &self.config,
+                client,
+                res,
+                Some((previous_client, previous_res)),
+                None,
+                None,
+            )?,
+        };
+        job.annotations_mut()
+            .insert(QUEUE_ID.to_owned(), request.id.to_string());
+        self.submit(&job).await
+    }
+
+    async fn submit(&self, job: &Job) -> AppResult<String> {
+        let name = job.name_any();
+        let job_name = name.as_str();
+        let jobs: Api<Job> = Api::namespaced(self.client.clone(), &self.config.namespace);
 
         // Job objects are immutable, so a finished Job must be deleted before
         // it can be recreated under the same name. The fixed name doubles as
@@ -102,6 +131,13 @@ impl KubernetesClient {
         for attempt in 0..=LAUNCH_CONTENTION_RETRIES {
             match jobs.get(job_name).await {
                 Ok(existing) => {
+                    // Recover a lost create response or DB acknowledgement without
+                    // replacing a Job that Kubernetes has already accepted.
+                    if let Some(id) = job.annotations().get(QUEUE_ID)
+                        && existing.annotations().get(QUEUE_ID) == Some(id)
+                    {
+                        return Ok(name);
+                    }
                     if job_is_active(&existing) {
                         return Err(AppError::JobAlreadyRunning(job_name.to_owned()));
                     }
@@ -138,7 +174,7 @@ impl KubernetesClient {
                 Err(err) => return Err(AppError::ExternalService(err.into())),
             }
 
-            match jobs.create(&PostParams::default(), &job).await {
+            match jobs.create(&PostParams::default(), job).await {
                 Ok(_) => {
                     info!("Job started successfully: {job_name}");
                     return Ok(job_name.to_string());
@@ -228,21 +264,47 @@ fn build_job(
         args.push("-e".to_string());
         args.push(exclude.to_string());
     }
+    build_extractor(config, config.job_name.clone(), None, args, 0)
+}
 
+fn build_gamedata_job(config: &KubernetesConfig, region: LauncherRegion) -> AppResult<Job> {
+    // CN shares its output directory (and lock) with Android and manual runs.
+    // Other regions write to their own subdirectories and can run in parallel.
+    let name = if region == LauncherRegion::Cn {
+        config.job_name.clone()
+    } else {
+        format!("{}-{}", config.job_name, region.code().to_ascii_lowercase())
+    };
+    // The image defaults to ENTRYPOINT ["torappu", "run"]. GameData fetches
+    // the current Android version itself; PC version strings never go here.
+    build_extractor(
+        config,
+        name,
+        Some(vec!["torappu".into()]),
+        vec!["gamedata".into(), "--region".into(), region.code().into()],
+        3,
+    )
+}
+
+fn build_extractor(
+    config: &KubernetesConfig,
+    name: String,
+    command: Option<Vec<String>>,
+    args: Vec<String>,
+    backoff_limit: i32,
+) -> AppResult<Job> {
     let env = parse_env_vars(config.env_vars.as_deref().unwrap_or(&[]))?;
     let (volumes, volume_mounts) = build_volumes(config.volume_mounts.as_deref().unwrap_or(&[]));
 
     Ok(Job {
         metadata: ObjectMeta {
-            name: Some(config.job_name.clone()),
+            name: Some(name),
             namespace: Some(config.namespace.clone()),
             labels: Some(managed_by_labels()),
             ..Default::default()
         },
         spec: Some(k8s_openapi::api::batch::v1::JobSpec {
-            // Launch exactly once, like `docker run` did; the launch endpoint
-            // stays the retry knob for operators.
-            backoff_limit: Some(0),
+            backoff_limit: Some(backoff_limit),
             // backoffLimit does not count pods that never start, and only a
             // terminal condition frees the single-flight slot; the deadline
             // fails a Job stuck in ImagePullBackOff or Pending instead of
@@ -275,6 +337,7 @@ fn build_job(
                         // running the node's cached image (IfNotPresent);
                         // the Docker launcher pulled on every launch too.
                         image_pull_policy: Some("Always".to_string()),
+                        command,
                         args: Some(args),
                         env: (!env.is_empty()).then_some(env),
                         security_context: Some(SecurityContext {
@@ -366,7 +429,15 @@ fn build_volumes(mounts: &[KubernetesVolumeMount]) -> (Vec<Volume>, Vec<VolumeMo
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::KubernetesVolumeMount;
+    use crate::{
+        config::KubernetesVolumeMount,
+        database::{
+            Database,
+            launcher::LauncherImport,
+            row::{AssetMappingStatus, VersionRow},
+        },
+        worker::torappu::dispatch,
+    };
     use axum::{
         Json, Router,
         extract::State,
@@ -792,6 +863,120 @@ mod tests {
         launcher
             .launch_container("c", "r", Some(("pc", "pr")), None, None)
             .await
+    }
+
+    async fn publish_pc(db: &Database, region: LauncherRegion) {
+        db.publish_regional_release(
+            &LauncherImport {
+                region,
+                package_version: "80.0.0",
+                game_version: "2.8.01",
+                file_path: "https://example.com/files",
+                backup_file_path: None,
+                manifest_md5: &"a".repeat(32),
+                raw_manifest: b"fixture",
+                entries: &[],
+            },
+            true,
+        )
+        .await
+        .unwrap();
+    }
+
+    #[sqlx::test]
+    async fn regional_jobs_override_run_entrypoint_and_deduplicate_submissions(pool: sqlx::PgPool) {
+        use LauncherRegion::{Cn, En, Jp, Kr, Tw};
+        let db = Database::from_test_pool(pool);
+        for (region, suffix) in [(Cn, ""), (Tw, "-tw"), (Kr, "-kr"), (Jp, "-jp"), (En, "-en")] {
+            let fake = Arc::new(FakeJobs::default());
+            let client = launcher(fake.clone(), config()).await;
+            tokio::join!(publish_pc(&db, region), publish_pc(&db, region));
+            assert!(db.claim_torappu_job(region, false).await.unwrap().is_none());
+            let request = db.claim_torappu_job(region, true).await.unwrap().unwrap();
+            assert!(db.claim_torappu_job(region, true).await.unwrap().is_none());
+            let name = client.submit_queued(&request).await.unwrap();
+            assert_eq!(name, format!("ak-asset-job{suffix}"));
+            let job = fake.job.lock().unwrap().clone().unwrap();
+            assert_eq!(job["metadata"]["name"], name);
+            assert_eq!(job["spec"]["backoffLimit"], 3);
+            let container = &job["spec"]["template"]["spec"]["containers"][0];
+            assert_eq!(container["command"], json!(["torappu"]));
+            assert_eq!(
+                container["args"],
+                json!(["gamedata", "--region", region.code()])
+            );
+
+            // A worker lost the response after create. Let a second worker
+            // recover its expired claim against the same Kubernetes Job.
+            sqlx::query!(
+                "UPDATE torappu_jobs SET retry_at = now() WHERE id = $1",
+                request.id
+            )
+            .execute(db.pool())
+            .await
+            .unwrap();
+            dispatch(&db, &client, region, true).await.unwrap();
+            assert_eq!(fake.current_uid(), Some(json!("uid-0")));
+            assert!(fake.deletes.lock().unwrap().is_empty());
+            assert_eq!(
+                sqlx::query_scalar!("SELECT count(*) FROM torappu_jobs")
+                    .fetch_one(db.pool())
+                    .await
+                    .unwrap(),
+                Some(0)
+            );
+        }
+    }
+
+    #[sqlx::test]
+    async fn cn_defers_gamedata_until_android_and_manual_jobs_release_the_slot(pool: sqlx::PgPool) {
+        let db = Database::from_test_pool(pool);
+        let fake = FakeJobs::with_job(job_json("manual", &json!([])));
+        let client = launcher(fake.clone(), config()).await;
+        let region = LauncherRegion::Cn;
+        publish_pc(&db, region).await;
+        let version = |n: u32| VersionRow {
+            id: None,
+            client: format!("client-{n}"),
+            res: format!("res-{n}"),
+            is_ready: false,
+            hot_update_list: "{}".to_owned(),
+            asset_mapping_status: AssetMappingStatus::Pending,
+        };
+        let prev = db.create_version(version(1)).await.unwrap();
+        db.publish_version(version(2), Some(prev)).await.unwrap();
+        dispatch(&db, &client, region, true).await.unwrap();
+        assert_eq!(fake.current_uid(), Some(json!("manual")));
+        assert!(db.claim_torappu_job(region, true).await.unwrap().is_none());
+
+        *fake.job.lock().unwrap() = Some(finished_job("manual"));
+        sqlx::query!("UPDATE torappu_jobs SET retry_at = now()")
+            .execute(db.pool())
+            .await
+            .unwrap();
+        dispatch(&db, &client, region, true).await.unwrap();
+        let android = fake.job.lock().unwrap().clone().unwrap();
+        let container = &android["spec"]["template"]["spec"]["containers"][0];
+        assert!(container.get("command").is_none());
+        assert_eq!(
+            container["args"],
+            json!(["client-2", "res-2", "-c", "client-1", "-r", "res-1"])
+        );
+        dispatch(&db, &client, region, true).await.unwrap();
+        assert_eq!(fake.current_uid(), Some(json!("uid-0")));
+
+        *fake.job.lock().unwrap() = Some(finished_job("uid-0"));
+        sqlx::query!("UPDATE torappu_jobs SET retry_at = now()")
+            .execute(db.pool())
+            .await
+            .unwrap();
+        dispatch(&db, &client, region, true).await.unwrap();
+        let pc = fake.job.lock().unwrap().clone().unwrap();
+        assert_eq!(
+            pc["spec"]["template"]["spec"]["containers"][0]["args"],
+            json!(["gamedata", "--region", "CN"])
+        );
+        assert!(db.claim_torappu_job(region, true).await.unwrap().is_none());
     }
 
     #[tokio::test]

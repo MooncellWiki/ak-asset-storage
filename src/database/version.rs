@@ -1,3 +1,4 @@
+use super::db_error;
 use crate::{
     AppError, AppResult,
     database::{
@@ -28,6 +29,15 @@ fn build_version(
 
 impl Database {
     pub async fn create_version(&self, version: VersionRow) -> AppResult<i32> {
+        self.publish_version(version, None).await
+    }
+
+    pub(crate) async fn publish_version(
+        &self,
+        version: VersionRow,
+        extract_from: Option<i32>,
+    ) -> AppResult<i32> {
+        let mut tx = self.pool().begin().await.map_err(db_error)?;
         let row = sqlx::query!(
             "INSERT INTO versions (res, client, is_ready, hot_update_list, asset_mapping_status) VALUES ($1, $2, $3, $4, $5::asset_mapping_status) RETURNING id",
             version.res,
@@ -36,10 +46,21 @@ impl Database {
             version.hot_update_list,
             version.asset_mapping_status as AssetMappingStatus
         )
-        .fetch_one(self.pool())
+        .fetch_one(&mut *tx)
         .await
-        .map_err(|err| AppError::ExternalService(err.into()))?;
+        .map_err(db_error)?;
 
+        if let Some(previous) = extract_from {
+            sqlx::query!(
+                "INSERT INTO torappu_jobs (version_id, previous_version_id) VALUES ($1, $2)",
+                row.id,
+                previous
+            )
+            .execute(&mut *tx)
+            .await
+            .map_err(db_error)?;
+        }
+        tx.commit().await.map_err(db_error)?;
         Ok(row.id)
     }
 

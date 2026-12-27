@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE torappu_jobs SET retry_at = now() + interval '15 seconds'\n             WHERE id = $1 AND retry_at = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6dddf9bfacfc4d7a2beba8ff8c2241360184b9f47d98147d48a8fbe8693ae5e2"
+}

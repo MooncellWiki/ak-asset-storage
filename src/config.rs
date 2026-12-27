@@ -85,6 +85,8 @@ impl LauncherRegion {
 #[serde(default, deny_unknown_fields)]
 pub struct LauncherConfig {
     pub regions: Vec<LauncherRegion>,
+    /// Enqueue regional `GameData` on new live manifests when Kubernetes is enabled.
+    pub trigger_gamedata: bool,
     pub yostar_version: String,
     pub latest_url: String,
     pub request: serde_json::Value,
@@ -111,6 +113,7 @@ impl Default for LauncherConfig {
     fn default() -> Self {
         Self {
             regions: vec![LauncherRegion::Cn],
+            trigger_gamedata: true,
             yostar_version: "1.8.1".into(),
             latest_url: "https://launcher.hypergryph.com/api/proxy/batch_proxy".into(),
             request: latest_game_request("GzD1CpaWgmSq1wew", "abYeZZ16BPluCFyT", "1"),
@@ -491,6 +494,13 @@ pub struct AppSettings {
 }
 
 impl AppSettings {
+    pub(crate) fn gamedata_regions(&self) -> &[LauncherRegion] {
+        self.launcher
+            .as_ref()
+            .filter(|launcher| launcher.trigger_gamedata && self.torappu.kubernetes.is_some())
+            .map_or(&[], |launcher| &launcher.regions)
+    }
+
     pub fn load(path: &Path) -> AppResult<Self> {
         info!(selected_path = ?path, "loading config");
         let content = fs::read_to_string(path).map_err(|err| AppError::Application(err.into()))?;
@@ -576,6 +586,16 @@ impl AppSettings {
         }
         if let Some(kubernetes) = &self.torappu.kubernetes {
             kubernetes.validate()?;
+            if kubernetes.job_name.len() > 60
+                && self
+                    .gamedata_regions()
+                    .iter()
+                    .any(|region| *region != LauncherRegion::Cn)
+            {
+                return Err(AppError::Application(anyhow::anyhow!(
+                    "torappu.kubernetes.job_name must leave room for a regional suffix (60 bytes maximum)"
+                )));
+            }
         }
         if self.torappu.search_concurrency == 0 {
             return Err(AppError::Application(anyhow::anyhow!(
@@ -605,6 +625,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn gamedata_scheduling_requires_launcher_and_kubernetes() {
+        let content = include_str!("../example.toml");
+        let mut settings = AppSettings::from_toml(content, |_| None).unwrap();
+        assert!(settings.gamedata_regions().is_empty());
+        settings.launcher = Some(LauncherConfig::default());
+        assert_eq!(settings.gamedata_regions(), [LauncherRegion::Cn]);
+        settings
+            .launcher
+            .as_mut()
+            .unwrap()
+            .regions
+            .push(LauncherRegion::Jp);
+        settings.torappu.kubernetes.as_mut().unwrap().job_name = "a".repeat(61);
+        assert!(settings.validate().is_err());
+        settings.launcher.as_mut().unwrap().trigger_gamedata = false;
+        assert!(settings.gamedata_regions().is_empty());
+        settings.validate().unwrap();
+        settings.launcher.as_mut().unwrap().trigger_gamedata = true;
+        settings.torappu.kubernetes = None;
+        assert!(settings.gamedata_regions().is_empty());
+    }
+
+    #[test]
     fn launcher_tracking_is_optional_and_validates_configuration() {
         let content = include_str!("../example.toml");
         let settings = AppSettings::from_toml(content, |_| None).unwrap();
@@ -617,6 +660,7 @@ mod tests {
         let defaults = enabled.launcher.unwrap();
         assert_eq!(defaults.poll_interval_seconds, 300);
         assert_eq!(defaults.regions, [LauncherRegion::Cn]);
+        assert!(defaults.trigger_gamedata);
         let overseas = AppSettings::from_toml(
             &format!("{content}\n[launcher]\nregions = ['KR', 'jp', 'EN', 'tw']\n"),
             |_| None,

@@ -6,7 +6,7 @@
 
 - **Android 热更追踪与归档**：定时轮询官服版本接口，按内容哈希去重将 AssetBundle 归档至 S3 对象存储，并按资源版本时间顺序维护版本记录。
 - **PC 客户端归档（可选）**：独立追踪国服、台服、韩服、日服和英文服的 PC 客户端版本与安装文件清单，按文件校验值去重归档原始文件，支持跨版本对比和历史文件下载。
-- **自动触发解包**：检测到新版本后通过 Kubernetes Job 拉起 [Torappu](https://github.com/MooncellWiki/torappu) 执行差分解包，并监听解包目录自动导入资源清单、物品需求与剧情资源索引。
+- **自动触发解包**：通过 Kubernetes Job 拉起 [Torappu](https://github.com/MooncellWiki/torappu)，官服 Android 新版本触发差分解包，五服 PC 新清单分别触发对应区服的 GameData 同步。官服解包目录里的资源清单、物品需求与剧情资源索引会自动导入。
 - **Web 界面与只读接口**：内置基于 [PRTS Design](https://mooncellwiki.github.io/prts-design/) 的前端页面，提供版本列表、变更对比、资源清单、文件预览、剧情资源检索与 PC 客户端归档浏览；同时暴露 REST API（附 `/api/v1/scalar` 交互文档）和可选的 MCP 只读接口。
 
 ## 文档导航
@@ -120,6 +120,7 @@ regions = [
   "JP",
   "EN"
 ]
+trigger_gamedata = true
 yostar_version = "1.8.1"
 poll_interval_seconds = 300
 concurrency = 4
@@ -130,7 +131,9 @@ download_timeout_seconds = 900
 
 关键说明：
 
-- 各区服独立轮询，共用 `concurrency` 个归档任务。单个区服请求失败或长时间无响应不影响其他区服，也不会触发 Torappu 解包 Job。更新时请一并升级 server 与 worker，并应用数据库迁移。旧记录自动归入 CN。
+- 各区服独立轮询，共用 `concurrency` 个归档任务。单个区服请求失败或长时间无响应不影响其他区服。更新时请一并升级 server 与 worker，并应用数据库迁移。旧记录自动归入 CN。
+- **分服 GameData**。同时配置 `[torappu.kubernetes]` 时，worker 每次轮询发现新清单并成功入库后，默认调度一次 `torappu gamedata --region <区服>`，无需等待 PC 文件下载完成。Torappu 自行查询该服当前的 Android 热更版本。重复轮询、升级前的记录和历史清单补录均不会触发。仅需归档 PC 文件时设置 `trigger_gamedata = false`，官服 Android 差分解包照常运行。
+- **部署前**请确认镜像支持 [Torappu 分服归档](https://github.com/MooncellWiki/torappu/blob/main/docs/zh-CN/usage.md)，并按 [RBAC 示例](deploy/k3s/rbac.yaml) 更新权限和准入策略。国服与差分解包共用 `job_name`，台服、韩服、日服和英文服分别追加 `-tw`、`-kr`、`-jp`、`-en`，可并行运行。重试机制见[开发文档](DEVELOPMENT.md#torappu-解包-job-与共享目录)。
 - CN 和 TW 通过各自的 `batch_proxy` 查询版本，保留上游加密的 `game_files` 清单，并校验文件大小和 MD5。TW 使用 GRYPHLINK 台服渠道，默认参数已内置，可通过 `tw_latest_url` 和 `tw_request` 单独覆盖。
 - KR、JP、EN 通过 Yostar 的 `game/config`、`game/config/json` 和 `advanced/game/download/cdn` 获取版本、清单及主备下载地址。这三个区服只提供一个版本号，安装包版本和游戏版本均保留该原始字符串。原始 JSON 清单按字节保存，清单 MD5 在本地计算，同版本重新发布的不同清单会分别保留。CDN 地址可以是任意 HTTP/HTTPS 链接，清单不变但地址更换时，会更新已入库版本的地址并重试失败的文件。
 - Yostar 区服校验文件大小和 CRC64/XZ，接口以十进制字符串返回 `crc64`，此时 `md5` 为空。相同内容按校验算法、校验值与大小跨版本、跨区服去重。上游路径去掉开头的斜线后若重复，仅在大小和校验值一致时合并。

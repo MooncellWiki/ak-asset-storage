@@ -858,16 +858,22 @@ mod archival {
             tw_latest_url: format!("{base}/tw"),
             ..LauncherConfig::default()
         };
-        let service = LauncherArchiveService::new(
+        let mut service = LauncherArchiveService::new(
             &config,
             db.clone(),
             S3Storage::new(&storage_config()).unwrap(),
         )
         .unwrap();
+        service.trigger_gamedata = true;
         for region in [Cn, Tw, Cn, Tw] {
             service.discover(region).await.unwrap();
         }
         assert_eq!(state.requests.lock().unwrap()["shared/game_files"], 2);
+        assert_eq!(
+            sqlx::query_scalar!("SELECT region FROM torappu_jobs j JOIN launcher_releases r ON r.id = j.launcher_release_id ORDER BY region")
+                .fetch_all(&pool).await.unwrap(),
+            ["CN", "TW"]
+        );
         let mut ids = Vec::new();
         for region in config.regions {
             let page = db
@@ -1098,6 +1104,13 @@ mod archival {
         assert_eq!(new.total_files, 4);
         assert_eq!(new.archived_files, 0);
         assert_eq!(
+            sqlx::query_scalar!("SELECT count(*) FROM torappu_jobs")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            Some(0)
+        );
+        assert_eq!(
             db.launcher_manifest(new.id).await.unwrap().unwrap(),
             remote_ciphertext
         );
@@ -1283,6 +1296,7 @@ mod archival {
         };
         let service = LauncherArchiveService {
             database: db.clone(),
+            trigger_gamedata: false,
             client: LauncherClient::new(&config).unwrap(),
             storage: S3Storage::new(&storage_config()).unwrap(),
             concurrency: 2,

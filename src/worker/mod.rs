@@ -4,6 +4,7 @@ pub mod item_demand_watcher;
 pub mod launcher;
 pub mod manifest_watcher;
 pub mod sync;
+pub(crate) mod torappu;
 
 use std::time::Duration;
 

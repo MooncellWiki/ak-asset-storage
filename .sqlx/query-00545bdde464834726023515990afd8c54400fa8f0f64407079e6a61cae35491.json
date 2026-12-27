@@ -1,0 +1,89 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH candidate AS (\n                SELECT j.id, v.client, v.res, p.client AS previous_client, p.res AS previous_res\n                FROM torappu_jobs j\n                LEFT JOIN launcher_releases r ON r.id = j.launcher_release_id\n                LEFT JOIN versions v ON v.id = j.version_id\n                LEFT JOIN versions p ON p.id = j.previous_version_id\n                WHERE ($1 = 'CN' AND j.version_id IS NOT NULL) OR ($2 AND r.region = $1)\n                ORDER BY j.version_id NULLS LAST, j.launcher_release_id LIMIT 1\n            )\n            UPDATE torappu_jobs j SET retry_at = now() + interval '2 minutes'\n            FROM candidate c WHERE j.id = c.id AND j.retry_at <= now()\n            RETURNING j.id, j.retry_at, c.client AS \"client?\", c.res AS \"res?\",\n              c.previous_client AS \"previous_client?\", c.previous_res AS \"previous_res?\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "torappu_jobs",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "retry_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "torappu_jobs",
+            "name": "retry_at"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "client?",
+        "type_info": "Varchar",
+        "origin": {
+          "Table": {
+            "table": "versions",
+            "name": "client"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "res?",
+        "type_info": "Varchar",
+        "origin": {
+          "Table": {
+            "table": "versions",
+            "name": "res"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "previous_client?",
+        "type_info": "Varchar",
+        "origin": {
+          "Table": {
+            "table": "versions",
+            "name": "client"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "previous_res?",
+        "type_info": "Varchar",
+        "origin": {
+          "Table": {
+            "table": "versions",
+            "name": "res"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "00545bdde464834726023515990afd8c54400fa8f0f64407079e6a61cae35491"
+}

@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT region FROM torappu_jobs j JOIN launcher_releases r ON r.id = j.launcher_release_id ORDER BY region",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "region",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "launcher_releases",
+            "name": "region"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "a99f3bf767578315f4223ee047a98864c3e0a37eff8e71d465ef96f77e50e17a"
+}

@@ -4,7 +4,7 @@ use crate::{
         Database,
         row::{AssetMappingStatus, VersionRow},
     },
-    external::{ak_api::AkApi, kubernetes::KubernetesClient, notification::NotificationClient},
+    external::{ak_api::AkApi, notification::NotificationClient},
     service::types::{HotUpdateList, RemoteVersion},
 };
 use tracing::{error, info, instrument};
@@ -14,7 +14,7 @@ pub struct VersionCheckService {
     pub database: Database,
     pub ak_api: AkApi,
     pub notification: NotificationClient,
-    pub kubernetes: Option<KubernetesClient>,
+    pub schedule_extraction: bool,
 }
 
 impl VersionCheckService {
@@ -38,7 +38,6 @@ impl VersionCheckService {
         self.check_and_save(remote).await
     }
 
-    #[allow(clippy::cognitive_complexity)]
     pub async fn check_and_save(&self, remote: RemoteVersion) -> AppResult<bool> {
         let exists = self
             .database
@@ -81,29 +80,9 @@ impl VersionCheckService {
             asset_mapping_status: AssetMappingStatus::Pending,
         };
 
-        self.database.create_version(version).await?;
+        let extract_from = prev.filter(|_| self.schedule_extraction).and_then(|v| v.id);
+        self.database.publish_version(version, extract_from).await?;
         info!("new version created and ready for download");
-
-        if let Some(kubernetes) = &self.kubernetes
-            && let Some(prev) = &prev
-        {
-            info!("Attempting to launch Kubernetes Job for new version");
-            match kubernetes
-                .launch_container(
-                    client_version,
-                    res_version,
-                    Some((&prev.client, &prev.res)),
-                    None,
-                    None,
-                )
-                .await
-            {
-                Ok(job_name) => {
-                    info!("Kubernetes Job launched successfully: {job_name}");
-                }
-                Err(err) => error!("Failed to launch Kubernetes Job: {err}"),
-            }
-        }
 
         Ok(true)
     }

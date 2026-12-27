@@ -98,6 +98,15 @@ Job 会把 `tmp/asset` 挂载到容器内的 `/app/storage`（`STORAGE_DIR=/app/
 - Torappu 镜像默认以 `10001:10001` 运行；本地 `just gen-config` 会将当前开发者的 UID/GID 写入 `run_as_user` / `run_as_group`，使解包产物与宿主机进程文件属主一致（UID/GID 不可为 0）。
 - 集群生产部署时请参考 [deploy/k3s/rbac.yaml](deploy/k3s/rbac.yaml) 配置 ServiceAccount 与 RBAC，并**务必在集群侧配合准入策略**约束允许的镜像、卷路径与安全上下文（仅靠 RBAC 的 `jobs.create` 无法限制 Job 模板内容）；私有镜像仓库凭据由节点 kubelet 配置（k3s 为 `/etc/rancher/k3s/registries.yaml`）。
 
+### 自动调度
+
+配置 `[torappu.kubernetes]` 后，worker 将自动解包请求与版本记录一起写入 PostgreSQL 的 `torappu_jobs`。执行 `sqlx migrate run` 后再升级 worker。若需回滚该迁移，请先等待队列清空。
+
+- 官服 Android 有上一版本时才调度差分解包，沿用镜像默认的 `torappu run` 入口。首次入库和 `seed` 跳过调度。
+- 启用 `[launcher]` 后，各服首次发现新 PC 清单就会调度 `torappu gamedata --region <区服>`。镜像须支持该子命令。Torappu 自行查询当前 Android 版本，海外服结果位于 `asset/gamedata/<区服>/`。现有 `gamedata/latest` 监听器仍只处理官服。历史清单补录不入队。
+- 国服 GameData、Android 差分解包和手动解包共用原 Job 名称。待提交的差分解包优先。其余区服分别追加 `-tw`、`-kr`、`-jp`、`-en`，例如 `ak-asset-job-dev-jp`。请同步调整 RBAC 的 `resourceNames` 和准入策略允许的命令、参数及 Job 名。
+- worker 每 5 秒检查队列。同名任务运行中时等待 15 秒再试，提交出错或 worker 中断后可在 2 分钟租约到期后重试。Kubernetes 接受后请求出队，GameData 容器运行失败由 Job 重试，`backoffLimit` 为 3。关闭 `launcher.trigger_gamedata` 或移除区服会暂停该范围内的待提交任务，重新启用后恢复。
+
 ### 手动触发解包与排查
 
 `server` 启动后，可通过 `POST /api/v1/docker/launch` 手动触发一次解包 Job（沿用历史接口路径，底层创建的是 Kubernetes Job）：
@@ -107,8 +116,6 @@ Job 会把 `tmp/asset` 挂载到容器内的 `/app/storage`（`STORAGE_DIR=/app/
 - 可选字段：
   - `prev_client_version`、`prev_res_version`：同时提供时执行差分解包，省略时执行全量解包
   - `include`、`exclude`：逗号分隔的任务筛选名单
-
-`worker` 检测到新版本且数据库已有上一版本时会自动触发解包；首次入库版本不会自动触发。
 
 查看解包状态与日志：
 

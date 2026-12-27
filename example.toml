@@ -41,10 +41,11 @@ uri = "postgres://ak:ak@localhost:32432/ak_asset_storage_next"  # 或通过 DATA
 asset_url = "https://ak.hycdn.cn/assetbundle/official/Android/assets"
 conf_url = "https://ak-conf.hypergryph.com/config/prod/official/Android"
 
-# PC 启动器归档配置（可选，注释或省略本段即关闭，不会触发 Torappu 解包 Job）
+# PC 启动器归档配置（可选，注释或省略本段即关闭 PC 归档与对应的 GameData 调度）
 # 内置国服和台服的 batch_proxy 请求参数及 game_files 的 AES 密钥/IV。
 # [launcher]
 # regions = ["CN"]          # 默认仅国服。可按需添加 "TW"、"KR"、"JP"、"EN"
+# trigger_gamedata = true   # 配置 Kubernetes 后，新清单入库时按区服运行 torappu gamedata
 # yostar_version = "1.8.1"  # KR、JP、EN 请求使用的启动器版本
 # poll_interval_seconds = 300
 # concurrency = 4             # 至少需为版本发现与 API 查询预留 2 个数据库连接
@@ -101,7 +102,7 @@ update_interval_seconds = 600
 # 镜像拉取与仓库认证由节点 kubelet 负责（k3s 在 /etc/rancher/k3s/registries.yaml 配置）
 image_url = "your-registry/your-image:latest"
 namespace = "ak-asset-storage"
-# 固定 Job 名称（同时作为防重锁：同名 Job 运行期间会拒绝再次触发）
+# 国服共用此名称，海外服自动追加 -tw、-kr、-jp、-en。请同步更新 RBAC 和准入策略。
 job_name = "ak-asset-job"
 # 无权限、不挂载 Token 的独立 ServiceAccount，需提前在目标 namespace 创建
 service_account_name = "ak-asset-extractor"
@@ -116,7 +117,7 @@ env_vars = [ "TZ=Asia/Shanghai" ]
 # 挂载到解包容器的存储卷（pvc 与 host_path 二选一），应与 worker 监听的目录指向同一存储
 [[torappu.kubernetes.volume_mounts]]
 pvc = "ak-asset-data"
-mount_path = "/app/data"
+mount_path = "/app/storage"  # Torappu 默认 STORAGE_DIR，asset 子目录对应上方 asset_base_path
 # host_path = "/srv/ak-asset-storage/data"  # 单节点替代方案
 
 # GitHub Actions 触发配置（可选，用于新版本解包完成后触发下游工作流）

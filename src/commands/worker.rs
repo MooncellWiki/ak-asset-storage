@@ -21,6 +21,22 @@ use crate::{
 use std::{path::PathBuf, time::Duration};
 use tracing::info;
 
+fn launcher_service(
+    settings: &AppSettings,
+    database: &Database,
+    storage: &S3Storage,
+) -> AppResult<Option<(LauncherArchiveService, Duration)>> {
+    let Some(config) = &settings.launcher else {
+        return Ok(None);
+    };
+    let mut service = LauncherArchiveService::new(config, database.clone(), storage.clone())?;
+    service.trigger_gamedata = !settings.gamedata_regions().is_empty();
+    Ok(Some((
+        service,
+        Duration::from_secs(config.poll_interval_seconds),
+    )))
+}
+
 pub async fn execute(
     settings: &AppSettings,
     concurrent: usize,
@@ -32,11 +48,7 @@ pub async fn execute(
     let ak_api = AkApi::new(&settings.ak)?;
     let notification = NotificationClient::new(&settings.mailer)?;
     let s3 = S3Storage::new(&settings.s3)?;
-    let launcher = settings
-        .launcher
-        .as_ref()
-        .map(|config| LauncherArchiveService::new(config, database.clone(), s3.clone()))
-        .transpose()?;
+    let launcher = launcher_service(settings, &database, &s3)?;
 
     let kubernetes = if let Some(kubernetes_config) = &settings.torappu.kubernetes {
         info!("Kubernetes configuration found, creating Job launcher");
@@ -59,7 +71,7 @@ pub async fn execute(
             database: database.clone(),
             ak_api: ak_api.clone(),
             notification: notification.clone(),
-            kubernetes,
+            schedule_extraction: kubernetes.is_some(),
         },
         AssetDownloadService {
             database: database.clone(),
@@ -91,7 +103,7 @@ pub async fn execute(
 
     let gamedata_ready_marker = gamedata_root.join("latest").join(".gamedata-ready.json");
     let story_usage_service = StoryUsageImportService {
-        database,
+        database: database.clone(),
         gamedata_root: gamedata_root.clone(),
     };
     let gamedata_ready_watcher = GameDataReadyWatcher::new(
@@ -103,17 +115,16 @@ pub async fn execute(
 
     info!("Worker is running. Press Ctrl+C to stop.");
     let launcher_loop = async {
-        if let (Some(service), Some(config)) = (&launcher, &settings.launcher) {
-            crate::worker::launcher::run(
-                service,
-                Duration::from_secs(config.poll_interval_seconds),
-            )
-            .await;
+        if let Some((service, interval)) = &launcher {
+            crate::worker::launcher::run(service, *interval).await;
         } else {
             std::future::pending::<()>().await;
         }
     };
     tokio::select! {
+        () = crate::worker::torappu::run(&database, kubernetes.as_ref(), settings.gamedata_regions()) => {
+            sync_worker.stop();
+        }
         () = launcher_loop => {
             sync_worker.stop();
         }
