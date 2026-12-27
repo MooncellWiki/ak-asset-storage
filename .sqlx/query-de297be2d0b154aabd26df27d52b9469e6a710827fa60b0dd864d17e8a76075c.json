@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, res, client, is_ready, hot_update_list, asset_mapping_status AS \"asset_mapping_status!: AssetMappingStatus\" FROM versions WHERE id = $1",
+  "query": "SELECT id, region AS \"region: Region\", res, client, is_ready, hot_update_list,\n                      asset_mapping_status AS \"asset_mapping_status: AssetMappingStatus\"\n               FROM versions WHERE region = 'CN' AND asset_mapping_status = $1 ORDER BY res COLLATE \"C\" DESC LIMIT 1",
   "describe": {
     "columns": [
       {
@@ -16,6 +16,17 @@
       },
       {
         "ordinal": 1,
+        "name": "region: Region",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "versions",
+            "name": "region"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
         "name": "res",
         "type_info": "Varchar",
         "origin": {
@@ -26,7 +37,7 @@
         }
       },
       {
-        "ordinal": 2,
+        "ordinal": 3,
         "name": "client",
         "type_info": "Varchar",
         "origin": {
@@ -37,7 +48,7 @@
         }
       },
       {
-        "ordinal": 3,
+        "ordinal": 4,
         "name": "is_ready",
         "type_info": "Bool",
         "origin": {
@@ -48,7 +59,7 @@
         }
       },
       {
-        "ordinal": 4,
+        "ordinal": 5,
         "name": "hot_update_list",
         "type_info": "Text",
         "origin": {
@@ -59,8 +70,8 @@
         }
       },
       {
-        "ordinal": 5,
-        "name": "asset_mapping_status!: AssetMappingStatus",
+        "ordinal": 6,
+        "name": "asset_mapping_status: AssetMappingStatus",
         "type_info": {
           "Custom": {
             "name": "asset_mapping_status",
@@ -83,7 +94,18 @@
     ],
     "parameters": {
       "Left": [
-        "Int4"
+        {
+          "Custom": {
+            "name": "asset_mapping_status",
+            "kind": {
+              "Enum": [
+                "pending",
+                "importing",
+                "ready"
+              ]
+            }
+          }
+        }
       ]
     },
     "nullable": [
@@ -92,8 +114,9 @@
       false,
       false,
       false,
+      false,
       false
     ]
   },
-  "hash": "b0fa500b2706171b59c2078a2037c7f6a823c1e0acdc65e392223ae356f8c62d"
+  "hash": "de297be2d0b154aabd26df27d52b9469e6a710827fa60b0dd864d17e8a76075c"
 }

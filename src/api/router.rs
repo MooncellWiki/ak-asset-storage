@@ -209,6 +209,13 @@ mod tests {
 
         // Oldest to newest the files are A, A, B, A. Keep the reversion,
         // the change and the first appearance, excluding the prefixed path.
+        assert_eq!(get("/api/v1/version").await.as_array().unwrap().len(), 3);
+        assert_eq!(get("/api/v1/version?region=JP").await[0]["id"], 4);
+        assert_eq!(bundle_ids(&get("/api/v1/version/4/files").await), [7]);
+        assert_eq!(
+            bundle_ids(&get("/api/v1/bundle/history?path=a%25_.ab&region=JP").await),
+            [7]
+        );
         let history = get("/api/v1/bundle/history?path=a%25_.ab").await;
         assert_eq!(bundle_ids(&history), [3, 4, 1]);
         assert_eq!(get("/api/v1/bundle/history?path=missing").await, json!([]));
@@ -249,6 +256,7 @@ mod tests {
         // Page across a path tie and then backfilled releases with higher IDs.
         for (filter, expected) in [
             ("version=1".to_owned(), vec![3, 4, 6, 5]),
+            ("version=4&file=1".to_owned(), vec![7]),
             ("path=a%25_.ab".to_owned(), vec![3, 4, 5, 2, 1]),
             ("file=1&path=a%25_.ab".to_owned(), vec![3, 5, 2, 1]),
             (format!("hash={hash}&path=a%25_.ab"), vec![3, 5, 2, 1]),

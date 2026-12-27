@@ -1,72 +1,47 @@
 use super::{Database, db_error};
-use crate::{AppResult, config::LauncherRegion};
+use crate::{AppResult, config::Region};
 use chrono::{DateTime, Utc};
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum Extraction {
-    GameData(LauncherRegion),
-    Android {
-        client: String,
-        res: String,
-        previous_client: String,
-        previous_res: String,
-    },
-}
 
 #[derive(Debug)]
 pub struct TorappuJob {
     pub id: sqlx::types::Uuid,
-    pub extraction: Extraction,
+    pub region: Region,
+    pub client: String,
+    pub res: String,
+    pub previous_client: String,
+    pub previous_res: String,
     lease: DateTime<Utc>,
 }
 
 impl Database {
-    /// Claim only the head of a region's queue, even when it is already
-    /// leased. CN's versioned Android extractions take priority over `GameData`.
-    /// No database connection is held during Kubernetes API calls.
+    /// All Android extractions share the cluster's one allowed Job name.
+    /// Select the head before testing its lease so another worker cannot
+    /// overtake it while the Kubernetes request is in flight.
     pub(crate) async fn claim_torappu_job(
         &self,
-        region: LauncherRegion,
-        gamedata: bool,
+        regions: &[Region],
     ) -> AppResult<Option<TorappuJob>> {
-        let row = sqlx::query!(
+        let codes: Vec<_> = regions.iter().map(|region| region.code()).collect();
+        sqlx::query_as!(
+            TorappuJob,
             r#"WITH candidate AS (
-                SELECT j.id, v.client, v.res, p.client AS previous_client, p.res AS previous_res
+                SELECT j.id, v.region, v.client, v.res, p.client AS previous_client, p.res AS previous_res
                 FROM torappu_jobs j
-                LEFT JOIN launcher_releases r ON r.id = j.launcher_release_id
-                LEFT JOIN versions v ON v.id = j.version_id
-                LEFT JOIN versions p ON p.id = j.previous_version_id
-                WHERE ($1 = 'CN' AND j.version_id IS NOT NULL) OR ($2 AND r.region = $1)
-                ORDER BY j.version_id NULLS LAST, j.launcher_release_id LIMIT 1
+                JOIN versions v ON v.id = j.version_id
+                JOIN versions p ON p.id = j.previous_version_id
+                WHERE v.region = ANY($1::text[])
+                ORDER BY j.version_id LIMIT 1
             )
             UPDATE torappu_jobs j SET retry_at = now() + interval '2 minutes'
             FROM candidate c WHERE j.id = c.id AND j.retry_at <= now()
-            RETURNING j.id, j.retry_at, c.client AS "client?", c.res AS "res?",
-              c.previous_client AS "previous_client?", c.previous_res AS "previous_res?""#,
-            region.code(),
-            gamedata
+            RETURNING j.id, j.retry_at AS lease, c.region AS "region!: Region",
+                c.client AS "client!", c.res AS "res!", c.previous_client AS "previous_client!",
+                c.previous_res AS "previous_res!""#,
+            &codes as &[&str]
         )
         .fetch_optional(self.pool())
         .await
-        .map_err(db_error)?;
-        let Some(row) = row else { return Ok(None) };
-        let extraction = match (row.client, row.res, row.previous_client, row.previous_res) {
-            (Some(client), Some(res), Some(previous_client), Some(previous_res)) => {
-                Extraction::Android {
-                    client,
-                    res,
-                    previous_client,
-                    previous_res,
-                }
-            }
-            (None, None, None, None) => Extraction::GameData(region),
-            _ => return Err(anyhow::anyhow!("Incomplete Torappu job {}", row.id).into()),
-        };
-        Ok(Some(TorappuJob {
-            id: row.id,
-            extraction,
-            lease: row.retry_at,
-        }))
+        .map_err(db_error)
     }
 
     pub(crate) async fn acknowledge_torappu_job(&self, job: &TorappuJob) -> AppResult<()> {

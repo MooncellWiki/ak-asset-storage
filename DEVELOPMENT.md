@@ -100,12 +100,21 @@ Job 会把 `tmp/asset` 挂载到容器内的 `/app/storage`（`STORAGE_DIR=/app/
 
 ### 自动调度
 
-配置 `[torappu.kubernetes]` 后，worker 将自动解包请求与版本记录一起写入 PostgreSQL 的 `torappu_jobs`。执行 `sqlx migrate run` 后再升级 worker。若需回滚该迁移，请先等待队列清空。
+按 `ak.regions` 分别轮询 Android 的 `version` 接口，默认仅 CN。台服使用 GRYPHLINE 配置服务和独立的资源 CDN，韩、日、英服使用各自的 Yostar 地址。可通过 `[ak.endpoints.JP]` 等配置覆盖单服的 `conf_url` 和 `asset_url`。PC 启动器配置、清单变更和补录均不影响 Android 调度。
 
-- 官服 Android 有上一版本时才调度差分解包，沿用镜像默认的 `torappu run` 入口。首次入库和 `seed` 跳过调度。
-- 启用 `[launcher]` 后，各服首次发现新 PC 清单就会调度 `torappu gamedata --region <区服>`。镜像须支持该子命令。Torappu 自行查询当前 Android 版本，海外服结果位于 `asset/gamedata/<区服>/`。现有 `gamedata/latest` 监听器仍只处理官服。历史清单补录不入队。
-- 国服 GameData、Android 差分解包和手动解包共用原 Job 名称。待提交的差分解包优先。其余区服分别追加 `-tw`、`-kr`、`-jp`、`-en`，例如 `ak-asset-job-dev-jp`。请同步调整 RBAC 的 `resourceNames` 和准入策略允许的命令、参数及 Job 名。
-- worker 每 5 秒检查队列。同名任务运行中时等待 15 秒再试，提交出错或 worker 中断后可在 2 分钟租约到期后重试。Kubernetes 接受后请求出队，GameData 容器运行失败由 Job 重试，`backoffLimit` 为 3。关闭 `launcher.trigger_gamedata` 或移除区服会暂停该范围内的待提交任务，重新启用后恢复。
+1. 每服首次发现资源版本时，worker 保存热更清单并归档全部 AB。重复的 `resVersion` 直接跳过，单独变动客户端版本不会触发解包。
+2. 从该服第二个资源版本开始，若配置了 `[torappu.kubernetes]`，新版本和引用同服上一版的 `torappu_jobs` 记录在一个事务中提交。下载和解包各自推进。移除某一区服会暂停该服轮询、下载和待提交的解包请求，重新启用后恢复。国服 `seed` 和手动补录不会入队。
+3. worker 每 5 秒检查队列，按版本入库顺序向同一个 `job_name` 提交任务。自动和手动任务共用该名称。遇到正在运行的 Job 时等待 15 秒，提交失败或 worker 中断后可在 2 分钟租约到期后重试。Kubernetes 接受任务后出队，已启动的 Job 执行失败不会自动重新入队。
+
+镜像入口保持 `torappu run`。国服沿用原参数，外服附加 `--region` 并传入已入库的版本对。例如日服任务等价于以下命令。
+
+```bash
+torappu run "$client" "$res" --region JP -c "$previous_client" -r "$previous_res"
+```
+
+外服默认执行 GameData、StoryArchive 和 LevelArchive，输出至 `asset/gamedata/<区服>/`。国服继续使用 `asset/gamedata/`，worker 只监听国服的清单、物品需求和剧情资源。可以单独运行 `cargo test --locked --all-features --lib live_regional_manifests -- --ignored --nocapture` 检查四个外服的线上版本和热更清单。
+
+升级前运行 `sqlx migrate run`，先升级 server 与 worker 再启用外服。旧版程序无法按区服区分 Android 记录。迁移回滚会检查解包队列和外服版本，任一存在时会拒绝回滚以避免数据丢失。
 
 ### 手动触发解包与排查
 
@@ -134,7 +143,7 @@ kubectl -n ak-dev logs -f job/ak-asset-job-dev
 
 ### 补录历史 Android 资源版本
 
-Android 资源版本按完整的 `res`（前缀格式 `YY-MM-DD-HH-MM-SS`）字节序从小到大排列，API、外键和游标则使用数字 `id` 引用版本，因此补录历史版本可以按任意顺序写入，`res` 唯一约束会自动防止重复。
+各区服的 Android 资源版本按完整的 `res`（前缀格式 `YY-MM-DD-HH-MM-SS`）字节序从小到大排列，API、外键和游标则使用数字 `id` 引用版本，因此补录历史版本可以按任意顺序写入，`(region, res)` 唯一约束会自动防止重复。以下示例补录国服。
 
 **操作步骤：**
 
@@ -179,12 +188,12 @@ SQL
 4. 可通过以下查询检查版本排序与归档状态：
 
 ```sql
-SELECT id, res, client, is_ready FROM versions ORDER BY res COLLATE "C";
+SELECT region, id, res, client, is_ready FROM versions ORDER BY region, res COLLATE "C";
 ```
 
 注意事项：
 
-- 历史版本与线上版本共用下载队列；如果某个历史版本在源站缺包，`worker` 会每分钟重试并阻塞后续队列，补齐源文件后会自动恢复。
+- 历史版本与线上版本共用下载队列；如果某个历史版本在源站缺包，`worker` 会每分钟重试并阻塞该区服后续版本的下载，补齐源文件后会自动恢复。
 - `worker` 只负责归档原始资源包；如需解包历史版本的 gamedata，请在单独的 Torappu 存储目录中手动执行，避免覆盖线上的 `gamedata/latest`。
 
 ### 补录历史 PC 客户端清单

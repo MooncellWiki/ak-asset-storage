@@ -20,7 +20,6 @@ pub struct LauncherArchiveService {
     pub database: Database,
     pub client: LauncherClient,
     pub storage: S3Storage,
-    pub trigger_gamedata: bool,
     pub concurrency: usize,
     pub retry_interval_seconds: i32,
     pub max_retries: i32,
@@ -35,7 +34,6 @@ impl LauncherArchiveService {
             database,
             client: LauncherClient::new(config)?,
             storage,
-            trigger_gamedata: false,
             concurrency: config.concurrency,
             retry_interval_seconds: config.retry_interval_seconds,
             max_retries: config.max_retries,
@@ -43,24 +41,15 @@ impl LauncherArchiveService {
         })
     }
 
-    /// Import the region's current release if it is new. PC publications never
-    /// create Android versions. `GameData` resolves its own regional hot update,
-    /// independently of the PC download queue.
+    /// Import the region's current release if it is new. No extraction jobs or
+    /// Android version records are created here.
     pub async fn discover(&self, region: LauncherRegion) -> AppResult<()> {
         if region.uses_game_files() {
             let publication = self.client.latest_batch(region).await?;
-            import_publication(
-                &self.database,
-                &self.client,
-                region,
-                &publication,
-                None,
-                self.trigger_gamedata,
-            )
-            .await?;
+            import_publication(&self.database, &self.client, region, &publication, None).await?;
         } else {
             let release = self.client.yostar(region)?.latest().await?;
-            import_yostar(&self.database, region, &release, self.trigger_gamedata).await?;
+            import_yostar(&self.database, region, &release).await?;
         }
         Ok(())
     }
@@ -155,7 +144,6 @@ pub(crate) async fn import_publication(
     region: LauncherRegion,
     publication: &LauncherPublication,
     game_files_path: Option<&Path>,
-    trigger_gamedata: bool,
 ) -> AppResult<bool> {
     if !region.uses_game_files() {
         return Err(crate::AppError::InvalidInput(
@@ -177,19 +165,16 @@ pub(crate) async fn import_publication(
         None => client.manifest(publication).await?,
     };
     let id = database
-        .publish_regional_release(
-            &LauncherImport {
-                region,
-                package_version: &publication.package_version,
-                game_version: &publication.game_version,
-                file_path: &publication.file_path,
-                backup_file_path: None,
-                manifest_md5: &publication.manifest_md5,
-                raw_manifest: &ciphertext,
-                entries: &entries,
-            },
-            trigger_gamedata,
-        )
+        .import_regional_release(&LauncherImport {
+            region,
+            package_version: &publication.package_version,
+            game_version: &publication.game_version,
+            file_path: &publication.file_path,
+            backup_file_path: None,
+            manifest_md5: &publication.manifest_md5,
+            raw_manifest: &ciphertext,
+            entries: &entries,
+        })
         .await?;
     info!(
         id,
@@ -205,7 +190,6 @@ async fn import_yostar(
     database: &Database,
     region: LauncherRegion,
     release: &YostarRelease,
-    trigger_gamedata: bool,
 ) -> AppResult<()> {
     // Yostar supplies one version and no digest for the JSON document.
     // Hash the original bytes so a reissue under the same version is kept.
@@ -237,9 +221,7 @@ async fn import_yostar(
         }
         return Ok(());
     }
-    let id = database
-        .publish_regional_release(&import, trigger_gamedata)
-        .await?;
+    let id = database.import_regional_release(&import).await?;
     info!(
         id,
         region = region.code(),

@@ -1,7 +1,11 @@
 use crate::{AppError, AppResult};
 use serde::{Deserialize, Serialize};
 use serde_variant::to_variant_name;
-use std::{collections::HashSet, env, fs, path::Path};
+use std::{
+    collections::{HashMap, HashSet},
+    env, fs,
+    path::Path,
+};
 use tracing::info;
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -36,6 +40,24 @@ pub struct AkApiConfig {
     pub asset_url: String,
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct AndroidConfig {
+    // Keep the original [ak] keys for CN and historical seed imports.
+    #[serde(flatten)]
+    pub cn: AkApiConfig,
+    #[serde(default = "default_regions")]
+    pub regions: Vec<Region>,
+    #[serde(default)]
+    pub endpoints: HashMap<Region, AkApiConfig>,
+}
+
+fn default_regions() -> Vec<Region> {
+    vec![Region::Cn]
+}
+
+// Android and PC share region codes. Keep the published launcher schema name.
+pub use LauncherRegion as Region;
+
 #[derive(
     Debug,
     Clone,
@@ -45,10 +67,12 @@ pub struct AkApiConfig {
     Hash,
     Deserialize,
     Serialize,
+    sqlx::Type,
     schemars::JsonSchema,
     utoipa::ToSchema,
 )]
 #[serde(rename_all = "UPPERCASE")]
+#[sqlx(type_name = "text", rename_all = "UPPERCASE")]
 pub enum LauncherRegion {
     #[serde(alias = "cn")]
     Cn,
@@ -85,8 +109,6 @@ impl LauncherRegion {
 #[serde(default, deny_unknown_fields)]
 pub struct LauncherConfig {
     pub regions: Vec<LauncherRegion>,
-    /// Enqueue regional `GameData` on new live manifests when Kubernetes is enabled.
-    pub trigger_gamedata: bool,
     pub yostar_version: String,
     pub latest_url: String,
     pub request: serde_json::Value,
@@ -112,8 +134,7 @@ pub struct LauncherConfig {
 impl Default for LauncherConfig {
     fn default() -> Self {
         Self {
-            regions: vec![LauncherRegion::Cn],
-            trigger_gamedata: true,
+            regions: default_regions(),
             yostar_version: "1.8.1".into(),
             latest_url: "https://launcher.hypergryph.com/api/proxy/batch_proxy".into(),
             request: latest_game_request("GzD1CpaWgmSq1wew", "abYeZZ16BPluCFyT", "1"),
@@ -482,7 +503,7 @@ pub struct AppSettings {
     pub server: ServerConfig,
     pub database: DatabaseConfig,
     pub mailer: Option<SmtpConfig>,
-    pub ak: AkApiConfig,
+    pub ak: AndroidConfig,
     pub launcher: Option<LauncherConfig>,
     pub s3: S3Config,
     pub sentry: SentryConfig,
@@ -494,13 +515,6 @@ pub struct AppSettings {
 }
 
 impl AppSettings {
-    pub(crate) fn gamedata_regions(&self) -> &[LauncherRegion] {
-        self.launcher
-            .as_ref()
-            .filter(|launcher| launcher.trigger_gamedata && self.torappu.kubernetes.is_some())
-            .map_or(&[], |launcher| &launcher.regions)
-    }
-
     pub fn load(path: &Path) -> AppResult<Self> {
         info!(selected_path = ?path, "loading config");
         let content = fs::read_to_string(path).map_err(|err| AppError::Application(err.into()))?;
@@ -565,6 +579,11 @@ impl AppSettings {
 
     /// Rejects configurations that would silently weaken security at runtime.
     fn validate(&self) -> AppResult<()> {
+        if self.ak.regions.is_empty()
+            || self.ak.regions.iter().collect::<HashSet<_>>().len() != self.ak.regions.len()
+        {
+            return Err(anyhow::anyhow!("ak.regions must contain distinct regions").into());
+        }
         if let Some(launcher) = &self.launcher {
             launcher.validate()?;
             if launcher.concurrency + 1 >= self.database.max_connections.unwrap_or(10) as usize {
@@ -586,16 +605,6 @@ impl AppSettings {
         }
         if let Some(kubernetes) = &self.torappu.kubernetes {
             kubernetes.validate()?;
-            if kubernetes.job_name.len() > 60
-                && self
-                    .gamedata_regions()
-                    .iter()
-                    .any(|region| *region != LauncherRegion::Cn)
-            {
-                return Err(AppError::Application(anyhow::anyhow!(
-                    "torappu.kubernetes.job_name must leave room for a regional suffix (60 bytes maximum)"
-                )));
-            }
         }
         if self.torappu.search_concurrency == 0 {
             return Err(AppError::Application(anyhow::anyhow!(
@@ -625,26 +634,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gamedata_scheduling_requires_launcher_and_kubernetes() {
+    fn android_regions_are_independent_of_pc_and_kubernetes() {
         let content = include_str!("../example.toml");
         let mut settings = AppSettings::from_toml(content, |_| None).unwrap();
-        assert!(settings.gamedata_regions().is_empty());
-        settings.launcher = Some(LauncherConfig::default());
-        assert_eq!(settings.gamedata_regions(), [LauncherRegion::Cn]);
-        settings
-            .launcher
-            .as_mut()
-            .unwrap()
-            .regions
-            .push(LauncherRegion::Jp);
-        settings.torappu.kubernetes.as_mut().unwrap().job_name = "a".repeat(61);
-        assert!(settings.validate().is_err());
-        settings.launcher.as_mut().unwrap().trigger_gamedata = false;
-        assert!(settings.gamedata_regions().is_empty());
-        settings.validate().unwrap();
-        settings.launcher.as_mut().unwrap().trigger_gamedata = true;
+        assert_eq!(settings.ak.regions, [Region::Cn]);
         settings.torappu.kubernetes = None;
-        assert!(settings.gamedata_regions().is_empty());
+        settings.launcher = None;
+        settings.ak.regions = vec![Region::Jp, Region::Tw];
+        settings.validate().unwrap();
+        settings.ak.regions.push(Region::Tw);
+        assert!(settings.validate().is_err());
+        settings.ak.regions.clear();
+        assert!(settings.validate().is_err());
     }
 
     #[test]
@@ -660,7 +661,6 @@ mod tests {
         let defaults = enabled.launcher.unwrap();
         assert_eq!(defaults.poll_interval_seconds, 300);
         assert_eq!(defaults.regions, [LauncherRegion::Cn]);
-        assert!(defaults.trigger_gamedata);
         let overseas = AppSettings::from_toml(
             &format!("{content}\n[launcher]\nregions = ['KR', 'jp', 'EN', 'tw']\n"),
             |_| None,
@@ -713,9 +713,13 @@ mod tests {
             },
             mailer: None,
             launcher: None,
-            ak: AkApiConfig {
-                conf_url: String::new(),
-                asset_url: String::new(),
+            ak: AndroidConfig {
+                regions: default_regions(),
+                endpoints: HashMap::new(),
+                cn: AkApiConfig {
+                    conf_url: String::new(),
+                    asset_url: String::new(),
+                },
             },
             s3: S3Config {
                 endpoint: String::new(),

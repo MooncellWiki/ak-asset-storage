@@ -4,9 +4,9 @@
 
 ## 功能概览
 
-- **Android 热更追踪与归档**：定时轮询官服版本接口，按内容哈希去重将 AssetBundle 归档至 S3 对象存储，并按资源版本时间顺序维护版本记录。
+- **Android 热更追踪与归档**：按区服轮询 Android 资源版本，将热更清单里的全部 AssetBundle 归档至 S3，按内容哈希跨服去重。
 - **PC 客户端归档（可选）**：独立追踪国服、台服、韩服、日服和英文服的 PC 客户端版本与安装文件清单，按文件校验值去重归档原始文件，支持跨版本对比和历史文件下载。
-- **自动触发解包**：通过 Kubernetes Job 拉起 [Torappu](https://github.com/MooncellWiki/torappu)，官服 Android 新版本触发差分解包，五服 PC 新清单分别触发对应区服的 GameData 同步。官服解包目录里的资源清单、物品需求与剧情资源索引会自动导入。
+- **自动触发解包**：同服已有上一版时，新 Android 资源版本会触发 [Torappu](https://github.com/MooncellWiki/torappu) 差分解包。国服解包目录里的资源清单、物品需求与剧情资源索引会自动导入。
 - **Web 界面与只读接口**：内置基于 [PRTS Design](https://mooncellwiki.github.io/prts-design/) 的前端页面，提供版本列表、变更对比、资源清单、文件预览、剧情资源检索与 PC 客户端归档浏览；同时暴露 REST API（附 `/api/v1/scalar` 交互文档）和可选的 MCP 只读接口。
 
 ## 文档导航
@@ -97,11 +97,35 @@ docker buildx build --build-context frontend=dist .
 ### 核心配置要点
 
 - **`[server]`**：`host` 用于拼接对外下载链接（如 MCP 返回的文件地址）。生产环境应设为对外提供 `/storage`、`/assets`、`/gamedata` 的公网地址；本地使用 `just dev` 时会默认指向 Vite 代理端口 `http://localhost:25173`。
-- **`[ak]`**：官服 Android 配置与热更包地址。`GET /api/v1/version` 按完整 `resVersion`（以 `YY-MM-DD-HH-MM-SS` 开头）从小到大排序返回，末尾即最新版本；如需补录历史版本，参见 [补录历史 Android 资源版本](DEVELOPMENT.md#补录历史-android-资源版本)。
+- **`[ak]`**：Android 区服与上游地址。`GET /api/v1/version` 按完整 `resVersion`（以 `YY-MM-DD-HH-MM-SS` 开头）从小到大排序返回，末尾即最新版本；如需补录历史版本，参见 [补录历史 Android 资源版本](DEVELOPMENT.md#补录历史-android-资源版本)。
 - **`[torappu]`**：配置解包结果目录 `asset_base_path`（其下应包含 `raw/` 与 `gamedata/`）、手动解包接口鉴权令牌 `token`，以及基于 `plocate` 的文件搜索索引。
 - **`[torappu.kubernetes]`（可选）**：启用后，检测到新版本会自动在集群中拉起非 root 的 Torappu 解包 Job。集群凭据按 `$KUBECONFIG` → `~/.kube/config` → Pod ServiceAccount 顺序解析；集群部署请参考 [deploy/k3s/rbac.yaml](deploy/k3s/rbac.yaml) 创建独立的 `ak-asset-extractor` 无权限账号，并在集群侧配置准入策略限制允许的镜像、挂载路径与安全上下文。
 
+### Android 热更归档
+
+默认只追踪国服。要开启五服归档，在现有 `[ak]` 下加入 `regions`，保留国服的两个地址。
+
+```toml
+[ak]
+regions = [
+  "CN",
+  "TW",
+  "KR",
+  "JP",
+  "EN"
+]
+conf_url = "https://ak-conf.hypergryph.com/config/prod/official/Android"
+asset_url = "https://ak.hycdn.cn/assetbundle/official/Android/assets"
+```
+
+- 每服独立轮询，按区服和 `resVersion` 判重。首次入库只归档 AB。以后每次发现新资源版本，worker 归档全部 `abInfos`，同时按配置提交解包任务。未变化的文件复用同服已完成版本里的记录。所有区服共用 `worker --concurrent` 个下载名额。
+- 解包需要配置 `[torappu.kubernetes]` 并使用支持 [分服解包](https://github.com/MooncellWiki/torappu/pull/146) 的镜像。各服共用原 Job 名称和镜像入口。国服保留完整任务，外服默认执行 GameData、StoryArchive 和 LevelArchive。详见[自动调度](DEVELOPMENT.md#自动调度)。
+- `[launcher]` 只控制 PC 客户端归档。邮件通知、前端版本列表和清单导入仍针对国服。
+- 上线时先迁移数据库并升级 server 和 worker，再启用外服。已有 Android 记录自动归入 CN。首次归档会下载每个新增区服的完整清单所列资源，请预留带宽和存储空间。
+
 ### 资源包查询
+
+`GET /api/v1/version?region=JP` 和 `GET /api/v1/bundle/history?region=JP&path=完整路径` 可按区服查询，省略 `region` 时返回国服数据。拿到版本 ID 后，通过 `GET /api/v1/version/{id}/files` 获取该版本的完整 AB 列表。跨版本的 `/api/v1/bundle` 搜索默认限定国服，传入 `version` 时按指定版本查询。
 
 版本对比页通过 `GET /api/v1/bundle/history?path=完整路径` 查询历次变化。接口按资源版本从新到旧返回首次出现和每次内容变化，连续相同的内容只保留最早一条。资源包移动后，页面分别查询新旧路径。
 
@@ -120,7 +144,6 @@ regions = [
   "JP",
   "EN"
 ]
-trigger_gamedata = true
 yostar_version = "1.8.1"
 poll_interval_seconds = 300
 concurrency = 4
@@ -131,9 +154,7 @@ download_timeout_seconds = 900
 
 关键说明：
 
-- 各区服独立轮询，共用 `concurrency` 个归档任务。单个区服请求失败或长时间无响应不影响其他区服。更新时请一并升级 server 与 worker，并应用数据库迁移。旧记录自动归入 CN。
-- **分服 GameData**。同时配置 `[torappu.kubernetes]` 时，worker 每次轮询发现新清单并成功入库后，默认调度一次 `torappu gamedata --region <区服>`，无需等待 PC 文件下载完成。Torappu 自行查询该服当前的 Android 热更版本。重复轮询、升级前的记录和历史清单补录均不会触发。仅需归档 PC 文件时设置 `trigger_gamedata = false`，官服 Android 差分解包照常运行。
-- **部署前**请确认镜像支持 [Torappu 分服归档](https://github.com/MooncellWiki/torappu/blob/main/docs/zh-CN/usage.md)，并按 [RBAC 示例](deploy/k3s/rbac.yaml) 更新权限和准入策略。国服与差分解包共用 `job_name`，台服、韩服、日服和英文服分别追加 `-tw`、`-kr`、`-jp`、`-en`，可并行运行。重试机制见[开发文档](DEVELOPMENT.md#torappu-解包-job-与共享目录)。
+- 各区服独立轮询，共用 `concurrency` 个归档任务。单个区服请求失败或长时间无响应不影响其他区服，也不会触发 Torappu 解包 Job。更新时请一并升级 server 与 worker，并应用数据库迁移。旧记录自动归入 CN。
 - CN 和 TW 通过各自的 `batch_proxy` 查询版本，保留上游加密的 `game_files` 清单，并校验文件大小和 MD5。TW 使用 GRYPHLINK 台服渠道，默认参数已内置，可通过 `tw_latest_url` 和 `tw_request` 单独覆盖。
 - KR、JP、EN 通过 Yostar 的 `game/config`、`game/config/json` 和 `advanced/game/download/cdn` 获取版本、清单及主备下载地址。这三个区服只提供一个版本号，安装包版本和游戏版本均保留该原始字符串。原始 JSON 清单按字节保存，清单 MD5 在本地计算，同版本重新发布的不同清单会分别保留。CDN 地址可以是任意 HTTP/HTTPS 链接，清单不变但地址更换时，会更新已入库版本的地址并重试失败的文件。
 - Yostar 区服校验文件大小和 CRC64/XZ，接口以十进制字符串返回 `crc64`，此时 `md5` 为空。相同内容按校验算法、校验值与大小跨版本、跨区服去重。上游路径去掉开头的斜线后若重复，仅在大小和校验值一致时合并。

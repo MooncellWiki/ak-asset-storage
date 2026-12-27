@@ -1,4 +1,3 @@
-use super::db_error;
 use crate::{AppError, AppResult, config::LauncherRegion, database::Database};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
@@ -142,14 +141,6 @@ impl Database {
 
     /// Atomically publish the upstream bytes and their normalized file list.
     pub async fn import_regional_release(&self, release: &LauncherImport<'_>) -> AppResult<i64> {
-        self.publish_regional_release(release, false).await
-    }
-
-    pub(crate) async fn publish_regional_release(
-        &self,
-        release: &LauncherImport<'_>,
-        trigger_gamedata: bool,
-    ) -> AppResult<i64> {
         let mut tx = self.pool().begin().await.map_err(db_error)?;
         let inserted = sqlx::query_scalar!(
             "INSERT INTO launcher_releases
@@ -181,15 +172,6 @@ impl Database {
             id, &paths, &checksums, &sizes
         ).execute(&mut *tx).await.map_err(db_error)?;
         requeue_failed_blobs(&mut tx, id).await?;
-        if trigger_gamedata {
-            sqlx::query!(
-                "INSERT INTO torappu_jobs (launcher_release_id) VALUES ($1)",
-                id
-            )
-            .execute(&mut *tx)
-            .await
-            .map_err(db_error)?;
-        }
         tx.commit().await.map_err(db_error)?;
         self.refresh_launcher_ready().await?;
         Ok(id)
@@ -488,4 +470,8 @@ impl LauncherBlobJob {
         ).execute(self.database.pool()).await.map_err(db_error)?;
         Ok(())
     }
+}
+
+fn db_error(err: sqlx::Error) -> AppError {
+    AppError::ExternalService(err.into())
 }

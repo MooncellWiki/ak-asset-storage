@@ -736,6 +736,8 @@ export interface operations {
             query: {
                 /** @description Exact bundle path, including any directory components. */
                 path: string;
+                /** @description Android region (CN by default). */
+                region?: components["schemas"]["LauncherRegion"] | null;
             };
             header?: never;
             path?: never;
@@ -1333,7 +1335,10 @@ export interface operations {
     };
     list_version: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Android region (CN by default). */
+                region?: components["schemas"]["LauncherRegion"] | null;
+            };
             header?: never;
             path?: never;
             cookie?: never;

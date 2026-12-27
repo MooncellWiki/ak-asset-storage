@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n            SELECT b.id, b.path, b.file AS file_id, b.version AS version_id,\n                   f.hash AS file_hash, f.size AS file_size, v.client AS version_client,\n                   v.res AS version_res, v.is_ready AS version_is_ready\n            FROM bundles b\n            JOIN versions v ON v.id = b.version\n            JOIN files f ON f.id = b.file\n            WHERE b.path = $1\n            ORDER BY v.res COLLATE \"C\", b.id DESC\n            ",
+  "query": "\n            SELECT b.id, b.path, b.file AS file_id, b.version AS version_id,\n                   f.hash AS file_hash, f.size AS file_size, v.client AS version_client,\n                   v.res AS version_res, v.is_ready AS version_is_ready\n            FROM (\n            WITH target AS (\n                SELECT id FROM files WHERE hash = $1::bpchar AND ($2::int IS NULL OR id = $2)\n                UNION ALL\n                SELECT id FROM files WHERE $1 IS NULL AND id = $2\n            ), matches AS NOT MATERIALIZED (\n                SELECT id, version, path FROM bundles\n                WHERE file = (SELECT id FROM target)\n                  AND ($3::varchar IS NULL OR path LIKE '%' || $3 || '%')\n            )\n            SELECT unnest(CASE WHEN v.id = $5::int THEN ARRAY(\n                SELECT id FROM matches WHERE version = v.id AND (path, id) > ($6, $7)\n                ORDER BY path, id LIMIT $8\n            ) ELSE ARRAY(\n                SELECT id FROM matches WHERE version = v.id\n                ORDER BY path, id LIMIT $8\n            ) END) AS id\n            FROM versions v\n            WHERE EXISTS (SELECT FROM target)\n              AND (($4::int IS NULL AND v.region = 'CN') OR v.id = $4)\n              AND ($5 IS NULL OR v.res COLLATE \"C\" <= (SELECT res FROM versions WHERE id = $5))\n            ORDER BY v.res COLLATE \"C\" DESC\n            LIMIT $8\n            ) page\n            JOIN bundles b ON b.id = page.id\n            JOIN versions v ON v.id = b.version\n            JOIN files f ON f.id = b.file\n            ORDER BY v.res COLLATE \"C\" DESC, b.path, b.id\n            ",
   "describe": {
     "columns": [
       {
@@ -105,7 +105,14 @@
     ],
     "parameters": {
       "Left": [
-        "Text"
+        "Bpchar",
+        "Int4",
+        "Varchar",
+        "Int4",
+        "Int4",
+        "Text",
+        "Int4",
+        "Int8"
       ]
     },
     "nullable": [
@@ -120,5 +127,5 @@
       false
     ]
   },
-  "hash": "bae391a09e761137fab64ce8c29ef2618d86cbfa0c336627f6ef499b68c7ba10"
+  "hash": "04958169cd8b673d042a54939cfd43d0e73c8b558181e7ca33e3021392590895"
 }

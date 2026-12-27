@@ -1,6 +1,7 @@
 use super::db_error;
 use crate::{
     AppError, AppResult,
+    config::Region,
     database::{
         Database,
         model::{VersionDetails, VersionSummary},
@@ -9,51 +10,56 @@ use crate::{
 };
 use sqlx::query_as;
 
-fn build_version(
-    id: i32,
-    res: String,
-    client: String,
-    is_ready: bool,
-    hot_update_list: &str,
-    asset_mapping_status: AssetMappingStatus,
-) -> VersionRow {
-    VersionRow {
-        id: Some(id),
-        res,
-        client,
-        is_ready,
-        asset_mapping_status,
-        hot_update_list: hot_update_list.to_string(),
-    }
+// Keep version lookup scoped even when two regions publish the same resVersion.
+macro_rules! version_row {
+    ($db:expr, $filter:literal, $($arg:expr),+ $(,)?) => {
+        query_as!(
+            VersionRow,
+            r#"SELECT id, region AS "region: Region", res, client, is_ready, hot_update_list,
+                      asset_mapping_status AS "asset_mapping_status: AssetMappingStatus"
+               FROM versions WHERE "# + $filter,
+            $($arg),+
+        )
+        .fetch_optional($db.pool())
+        .await
+        .map_err(db_error)
+    };
 }
 
 impl Database {
     pub async fn create_version(&self, version: VersionRow) -> AppResult<i32> {
-        self.publish_version(version, None).await
+        self.publish_version(version, None)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("Android resource version already exists").into())
     }
 
     pub(crate) async fn publish_version(
         &self,
         version: VersionRow,
         extract_from: Option<i32>,
-    ) -> AppResult<i32> {
+    ) -> AppResult<Option<i32>> {
         let mut tx = self.pool().begin().await.map_err(db_error)?;
-        let row = sqlx::query!(
-            "INSERT INTO versions (res, client, is_ready, hot_update_list, asset_mapping_status) VALUES ($1, $2, $3, $4, $5::asset_mapping_status) RETURNING id",
+        let Some(id) = sqlx::query_scalar!(
+            "INSERT INTO versions (region, res, client, is_ready, hot_update_list, asset_mapping_status)
+             VALUES ($1, $2, $3, $4, $5, $6::asset_mapping_status)
+             ON CONFLICT (region, res) DO NOTHING RETURNING id",
+            version.region.code(),
             version.res,
             version.client,
             version.is_ready,
             version.hot_update_list,
             version.asset_mapping_status as AssetMappingStatus
         )
-        .fetch_one(&mut *tx)
+        .fetch_optional(&mut *tx)
         .await
-        .map_err(db_error)?;
+        .map_err(db_error)? else {
+            return Ok(None);
+        };
 
         if let Some(previous) = extract_from {
             sqlx::query!(
                 "INSERT INTO torappu_jobs (version_id, previous_version_id) VALUES ($1, $2)",
-                row.id,
+                id,
                 previous
             )
             .execute(&mut *tx)
@@ -61,145 +67,72 @@ impl Database {
             .map_err(db_error)?;
         }
         tx.commit().await.map_err(db_error)?;
-        Ok(row.id)
+        Ok(Some(id))
     }
 
     pub async fn get_version_by_id(&self, id: i32) -> AppResult<Option<VersionRow>> {
-        let result = sqlx::query!(
-            "SELECT id, res, client, is_ready, hot_update_list, asset_mapping_status AS \"asset_mapping_status!: AssetMappingStatus\" FROM versions WHERE id = $1",
-            id
-        )
-        .fetch_optional(self.pool())
-        .await
-        .map_err(|err| AppError::ExternalService(err.into()))?;
-
-        Ok(result.map(|row| {
-            build_version(
-                row.id,
-                row.res,
-                row.client,
-                row.is_ready,
-                &row.hot_update_list,
-                row.asset_mapping_status,
-            )
-        }))
+        version_row!(self, "id = $1", id)
     }
 
     pub async fn get_version_by_res(&self, res: &str) -> AppResult<Option<VersionRow>> {
-        let result = sqlx::query!(
-            "SELECT id, res, client, is_ready, hot_update_list, asset_mapping_status AS \"asset_mapping_status!: AssetMappingStatus\" FROM versions WHERE res = $1",
-            res
-        )
-        .fetch_optional(self.pool())
-        .await
-        .map_err(|err| AppError::ExternalService(err.into()))?;
-
-        Ok(result.map(|row| {
-            build_version(
-                row.id,
-                row.res,
-                row.client,
-                row.is_ready,
-                &row.hot_update_list,
-                row.asset_mapping_status,
-            )
-        }))
+        version_row!(self, "region = 'CN' AND res = $1", res)
     }
 
     pub async fn get_latest_version(&self) -> AppResult<Option<VersionRow>> {
-        let result = sqlx::query!(
-            r#"SELECT id, res, client, is_ready, hot_update_list,
-                      asset_mapping_status AS "asset_mapping_status!: AssetMappingStatus"
-               FROM versions ORDER BY res COLLATE "C" DESC LIMIT 1"#
-        )
-        .fetch_optional(self.pool())
-        .await
-        .map_err(|err| AppError::ExternalService(err.into()))?;
-
-        Ok(result.map(|row| {
-            build_version(
-                row.id,
-                row.res,
-                row.client,
-                row.is_ready,
-                &row.hot_update_list,
-                row.asset_mapping_status,
-            )
-        }))
+        self.latest_version_in(Region::Cn).await
     }
 
-    /// Newest version whose manifest import finished. Version-aware read
-    /// paths prefer this so the minutes-long window between a version being
-    /// discovered (`pending`) and its manifest being imported does not look
-    /// like "resource does not exist".
+    pub(crate) async fn latest_version_in(&self, region: Region) -> AppResult<Option<VersionRow>> {
+        version_row!(
+            self,
+            r#"region = $1 ORDER BY res COLLATE "C" DESC LIMIT 1"#,
+            region.code()
+        )
+    }
+
+    /// The manifest watcher only imports CN. A pending download is distinct
+    /// from a version with an imported resource manifest.
     pub async fn get_latest_ready_version(&self) -> AppResult<Option<VersionRow>> {
-        let result = sqlx::query!(
-            r#"SELECT id, res, client, is_ready, hot_update_list,
-                      asset_mapping_status AS "asset_mapping_status!: AssetMappingStatus"
-               FROM versions WHERE asset_mapping_status = $1
-               ORDER BY res COLLATE "C" DESC LIMIT 1"#,
+        version_row!(
+            self,
+            r#"region = 'CN' AND asset_mapping_status = $1 ORDER BY res COLLATE "C" DESC LIMIT 1"#,
             AssetMappingStatus::Ready as AssetMappingStatus
         )
-        .fetch_optional(self.pool())
-        .await
-        .map_err(|err| AppError::ExternalService(err.into()))?;
-
-        Ok(result.map(|row| {
-            build_version(
-                row.id,
-                row.res,
-                row.client,
-                row.is_ready,
-                &row.hot_update_list,
-                row.asset_mapping_status,
-            )
-        }))
     }
 
-    pub async fn is_client_and_res_exist(&self, client: &str, res: &str) -> AppResult<bool> {
-        let result = sqlx::query!(
-            "SELECT id FROM versions WHERE client = $1 AND res = $2",
-            client,
+    pub(crate) async fn has_resource_version(&self, region: Region, res: &str) -> AppResult<bool> {
+        sqlx::query_scalar!(
+            r#"SELECT EXISTS(SELECT FROM versions WHERE region = $1 AND res = $2) AS "exists!""#,
+            region.code(),
             res
         )
-        .fetch_optional(self.pool())
+        .fetch_one(self.pool())
         .await
-        .map_err(|err| AppError::ExternalService(err.into()))?;
-
-        Ok(result.is_some())
+        .map_err(db_error)
     }
 
-    pub async fn get_oldest_unready_version(&self) -> AppResult<Option<VersionRow>> {
-        let result = sqlx::query!(
-            r#"SELECT id, res, client, is_ready, hot_update_list,
-                      asset_mapping_status AS "asset_mapping_status!: AssetMappingStatus"
-               FROM versions WHERE NOT is_ready ORDER BY res COLLATE "C" LIMIT 1"#
+    pub(crate) async fn get_oldest_unready_version(
+        &self,
+        region: Region,
+    ) -> AppResult<Option<VersionRow>> {
+        version_row!(
+            self,
+            r#"region = $1 AND NOT is_ready ORDER BY res COLLATE "C" LIMIT 1"#,
+            region.code()
         )
-        .fetch_optional(self.pool())
-        .await
-        .map_err(|err| AppError::ExternalService(err.into()))?;
-
-        Ok(result.map(|row| {
-            build_version(
-                row.id,
-                row.res,
-                row.client,
-                row.is_ready,
-                &row.hot_update_list,
-                row.asset_mapping_status,
-            )
-        }))
     }
 
     pub(crate) async fn get_download_baseline(
         &self,
+        region: Region,
         res: &str,
     ) -> AppResult<Option<(i32, String)>> {
         let baseline = sqlx::query!(
             r#"SELECT id, hot_update_list FROM versions
-               WHERE is_ready AND res COLLATE "C" < $1
+               WHERE region = $2 AND is_ready AND res COLLATE "C" < $1
                ORDER BY res COLLATE "C" DESC LIMIT 1"#,
-            res
+            res,
+            region.code()
         )
         .fetch_optional(self.pool())
         .await
@@ -232,11 +165,16 @@ impl Database {
     }
 
     pub async fn query_versions(&self) -> AppResult<Vec<VersionSummary>> {
+        self.query_region_versions(Region::Cn).await
+    }
+
+    pub async fn query_region_versions(&self, region: Region) -> AppResult<Vec<VersionSummary>> {
         query_as!(
             VersionSummary,
             r#"SELECT id, client AS client_version, res AS res_version, is_ready,
                       asset_mapping_status::text AS "asset_mapping_status!"
-               FROM versions ORDER BY res COLLATE "C""#
+               FROM versions WHERE region = $1 ORDER BY res COLLATE "C""#,
+            region.code()
         )
         .fetch_all(self.pool())
         .await

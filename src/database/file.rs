@@ -1,30 +1,45 @@
-use crate::{
-    AppError, AppResult,
-    database::{Database, row::FileRow},
-};
-use sqlx::{query, query_as};
+use super::{Database, db_error};
+use crate::AppResult;
+use sqlx::{Postgres, Transaction};
+
+pub(crate) struct FileUpload {
+    id: i32,
+    transaction: Transaction<'static, Postgres>,
+}
+
+impl FileUpload {
+    pub async fn complete(self) -> AppResult<i32> {
+        self.transaction.commit().await.map_err(db_error)?;
+        Ok(self.id)
+    }
+}
 
 impl Database {
-    pub async fn create_file(&self, file: FileRow) -> AppResult<i32> {
-        let row = query!(
-            "INSERT INTO files (hash, size) VALUES ($1, $2) RETURNING id",
-            file.hash.as_str(),
-            file.size
+    /// Different regions can download the same content concurrently, even
+    /// with different ZIP encodings. Only the winner may upload and publish
+    /// its compressed size. An interrupted upload rolls back the reservation.
+    pub(crate) async fn reserve_file(
+        &self,
+        hash: &str,
+        size: i32,
+    ) -> AppResult<Option<FileUpload>> {
+        let mut transaction = self.pool().begin().await.map_err(db_error)?;
+        let id = sqlx::query_scalar!(
+            "INSERT INTO files (hash, size) VALUES ($1, $2)
+             ON CONFLICT (hash) DO NOTHING RETURNING id",
+            hash,
+            size
         )
-        .fetch_one(self.pool())
+        .fetch_optional(&mut *transaction)
         .await
-        .map_err(|err| AppError::ExternalService(err.into()))?;
-        Ok(row.id)
+        .map_err(db_error)?;
+        Ok(id.map(|id| FileUpload { id, transaction }))
     }
 
-    pub async fn get_file_by_hash(&self, hash: &str) -> AppResult<Option<FileRow>> {
-        query_as!(
-            FileRow,
-            "SELECT id, hash, size FROM files WHERE hash = $1",
-            hash
-        )
-        .fetch_optional(self.pool())
-        .await
-        .map_err(|err| AppError::ExternalService(err.into()))
+    pub(crate) async fn file_id_by_hash(&self, hash: &str) -> AppResult<i32> {
+        sqlx::query_scalar!("SELECT id FROM files WHERE hash = $1", hash)
+            .fetch_one(self.pool())
+            .await
+            .map_err(db_error)
     }
 }

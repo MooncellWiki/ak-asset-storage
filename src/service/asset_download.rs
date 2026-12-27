@@ -2,7 +2,7 @@ use crate::{
     AppError, AppResult,
     database::{
         Database,
-        row::{BundleRow, FileRow, VersionRow},
+        row::{BundleRow, VersionRow},
     },
     external::{ak_api::AkApi, notification::NotificationClient, s3::S3Storage},
     service::types::{ABInfo, ABMeta, HotUpdateList},
@@ -13,7 +13,9 @@ use sha256::digest;
 use std::{
     collections::HashMap,
     io::{Cursor, Read},
+    sync::Arc,
 };
+use tokio::sync::Semaphore;
 use tracing::{debug, error, info, instrument, warn};
 use zip::ZipArchive;
 
@@ -23,10 +25,21 @@ pub struct AssetDownloadService {
     pub ak_api: AkApi,
     pub notification: NotificationClient,
     pub storage: S3Storage,
-    pub concurrent: usize,
+    pub concurrent: Arc<Semaphore>,
 }
 
 impl AssetDownloadService {
+    /// The old per-worker stream treated --concurrent 0 as unlimited.
+    /// Keep that contract while sharing one limit among Android regions.
+    #[must_use]
+    pub fn download_slots(concurrent: usize) -> Arc<Semaphore> {
+        let limit = match concurrent {
+            0 => Semaphore::MAX_PERMITS,
+            n => n.min(Semaphore::MAX_PERMITS),
+        };
+        Arc::new(Semaphore::new(limit))
+    }
+
     #[instrument(name = "service.asset_download", skip(self))]
     pub async fn perform_download(&self) -> AppResult<bool> {
         match self.sync_oldest_version().await {
@@ -48,7 +61,10 @@ impl AssetDownloadService {
     }
 
     async fn sync_oldest_version(&self) -> AppResult<bool> {
-        let version = self.database.get_oldest_unready_version().await?;
+        let version = self
+            .database
+            .get_oldest_unready_version(self.ak_api.region())
+            .await?;
         if let Some(version) = version {
             info!("start sync {}-{}", version.res, version.client);
             self.sync_version(&version).await?;
@@ -73,6 +89,11 @@ impl AssetDownloadService {
     }
 
     async fn sync_version(&self, version: &VersionRow) -> AppResult<()> {
+        if version.region != self.ak_api.region() {
+            return Err(AppError::InvalidInput(
+                "version and Android CDN regions differ".into(),
+            ));
+        }
         let version_id = version
             .id
             .ok_or_else(|| anyhow::anyhow!("Version ID is missing"))?;
@@ -91,15 +112,28 @@ impl AssetDownloadService {
         }
         let baseline = self.load_download_baseline(&version.res).await?;
 
+        // Acquire before spawning work, so the number of in-flight bundles
+        // is bounded across all regions, even for a full initial archive.
         stream::iter(hot_update_list.ab_infos())
-            .map(Ok)
-            .try_for_each_concurrent(self.concurrent, |info| {
+            .then(|info| async move {
+                let permit = self
+                    .concurrent
+                    .acquire()
+                    .await
+                    .context("download pool closed")?;
+                Ok((info, permit))
+            })
+            .try_for_each_concurrent(None, |(info, permit)| {
                 let reusable_file_id = baseline
                     .get(&info.name)
                     .and_then(Option::as_ref)
                     .filter(|(previous, _)| info.matches_archived_content(previous))
                     .map(|(_, file_id)| *file_id);
-                self.skip_or_download(info, version_id, &version.res, reusable_file_id)
+                async move {
+                    let _permit = permit;
+                    self.skip_or_download(info, version_id, &version.res, reusable_file_id)
+                        .await
+                }
             })
             .await?;
 
@@ -116,7 +150,11 @@ impl AssetDownloadService {
         &self,
         res: &str,
     ) -> AppResult<HashMap<String, Option<(ABInfo, i32)>>> {
-        let Some((baseline_id, raw_list)) = self.database.get_download_baseline(res).await? else {
+        let Some((baseline_id, raw_list)) = self
+            .database
+            .get_download_baseline(self.ak_api.region(), res)
+            .await?
+        else {
             return Ok(HashMap::new());
         };
         let hot_update_list = match HotUpdateList::new(&raw_list) {
@@ -219,26 +257,14 @@ impl AssetDownloadService {
             .map_err(AppError::ExternalService)?;
         let sha = digest(&content);
 
-        if let Some(file) = self.database.get_file_by_hash(&sha).await? {
+        let size = i32::try_from(bytes.len()).context("Failed to convert file size to i32")?;
+        let Some(upload) = self.database.reserve_file(&sha, size).await? else {
             debug!("file {} already exists, skip", path);
-            return file
-                .id
-                .ok_or_else(|| anyhow::anyhow!("File ID is missing"))
-                .map_err(Into::into);
-        }
-
+            return self.database.file_id_by_hash(&sha).await;
+        };
         let storage_path = format!("/{}/{}/{}", &sha[..2], &sha[2..4], &sha[4..]);
         self.storage.upload(&storage_path, &bytes).await?;
-
-        let file = FileRow {
-            id: None,
-            hash: sha,
-            size: i32::try_from(bytes.len()).context("Failed to convert file size to i32")?,
-        };
-
-        let file_id = self.database.create_file(file).await?;
-        debug!("sync file {} finished", path);
-        Ok(file_id)
+        upload.complete().await
     }
 }
 

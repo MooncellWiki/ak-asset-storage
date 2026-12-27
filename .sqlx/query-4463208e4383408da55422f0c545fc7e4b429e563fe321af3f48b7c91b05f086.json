@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, hot_update_list FROM versions\n               WHERE is_ready AND res COLLATE \"C\" < $1\n               ORDER BY res COLLATE \"C\" DESC LIMIT 1",
+  "query": "SELECT id, hot_update_list FROM versions\n               WHERE region = $2 AND is_ready AND res COLLATE \"C\" < $1\n               ORDER BY res COLLATE \"C\" DESC LIMIT 1",
   "describe": {
     "columns": [
       {
@@ -28,6 +28,7 @@
     ],
     "parameters": {
       "Left": [
+        "Text",
         "Text"
       ]
     },
@@ -36,5 +37,5 @@
       false
     ]
   },
-  "hash": "99e99f7c29e0c373af5b47deee7dd3ea211f466a0ab2232d895da8f3f17ade08"
+  "hash": "4463208e4383408da55422f0c545fc7e4b429e563fe321af3f48b7c91b05f086"
 }

@@ -51,7 +51,6 @@ async fn import_metadata(database: &Database, client: &LauncherClient, path: &Pa
         region,
         &publication,
         game_files_path.as_deref(),
-        false,
     )
     .await?
     {

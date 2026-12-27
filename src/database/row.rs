@@ -1,5 +1,6 @@
 #[derive(Debug, Clone)]
 pub struct VersionRow {
+    pub region: crate::config::Region,
     pub id: Option<i32>,
     pub res: String,
     pub client: String,
@@ -14,13 +15,6 @@ pub struct BundleRow {
     pub path: String,
     pub version_id: i32,
     pub file_id: i32,
-}
-
-#[derive(Debug, Clone)]
-pub struct FileRow {
-    pub id: Option<i32>,
-    pub hash: String,
-    pub size: i32,
 }
 
 #[derive(

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO versions (res, client, is_ready, hot_update_list, asset_mapping_status) VALUES ($1, $2, $3, $4, $5::asset_mapping_status) RETURNING id",
+  "query": "INSERT INTO versions (region, res, client, is_ready, hot_update_list, asset_mapping_status)\n             VALUES ($1, $2, $3, $4, $5, $6::asset_mapping_status)\n             ON CONFLICT (region, res) DO NOTHING RETURNING id",
   "describe": {
     "columns": [
       {
@@ -17,6 +17,7 @@
     ],
     "parameters": {
       "Left": [
+        "Text",
         "Varchar",
         "Varchar",
         "Bool",
@@ -39,5 +40,5 @@
       false
     ]
   },
-  "hash": "f59103ae4a569a9108b979d08e546db458207e45d4cdc937bec7337e93b89169"
+  "hash": "a021d0565e354e7495adc8ef569e69dd4ca49670616c22df814ae3c07c992c94"
 }

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, res, client, is_ready, hot_update_list,\n                      asset_mapping_status AS \"asset_mapping_status!: AssetMappingStatus\"\n               FROM versions ORDER BY res COLLATE \"C\" DESC LIMIT 1",
+  "query": "SELECT id, region AS \"region: Region\", res, client, is_ready, hot_update_list,\n                      asset_mapping_status AS \"asset_mapping_status: AssetMappingStatus\"\n               FROM versions WHERE region = $1 ORDER BY res COLLATE \"C\" DESC LIMIT 1",
   "describe": {
     "columns": [
       {
@@ -16,6 +16,17 @@
       },
       {
         "ordinal": 1,
+        "name": "region: Region",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "versions",
+            "name": "region"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
         "name": "res",
         "type_info": "Varchar",
         "origin": {
@@ -26,7 +37,7 @@
         }
       },
       {
-        "ordinal": 2,
+        "ordinal": 3,
         "name": "client",
         "type_info": "Varchar",
         "origin": {
@@ -37,7 +48,7 @@
         }
       },
       {
-        "ordinal": 3,
+        "ordinal": 4,
         "name": "is_ready",
         "type_info": "Bool",
         "origin": {
@@ -48,7 +59,7 @@
         }
       },
       {
-        "ordinal": 4,
+        "ordinal": 5,
         "name": "hot_update_list",
         "type_info": "Text",
         "origin": {
@@ -59,8 +70,8 @@
         }
       },
       {
-        "ordinal": 5,
-        "name": "asset_mapping_status!: AssetMappingStatus",
+        "ordinal": 6,
+        "name": "asset_mapping_status: AssetMappingStatus",
         "type_info": {
           "Custom": {
             "name": "asset_mapping_status",
@@ -82,9 +93,12 @@
       }
     ],
     "parameters": {
-      "Left": []
+      "Left": [
+        "Text"
+      ]
     },
     "nullable": [
+      false,
       false,
       false,
       false,
@@ -93,5 +107,5 @@
       false
     ]
   },
-  "hash": "9e6558a8db8fa0d23be30e25463c11dbaeaa5b8a6d223bb0f9bcb89de873044d"
+  "hash": "817041a10fd35bf2a0cd0801becbd4ae6d39935b7f5f499a5efc92ac2d732d35"
 }

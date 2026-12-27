@@ -1,6 +1,6 @@
 use crate::{
     AppResult,
-    config::AppSettings,
+    config::{AppSettings, Region},
     database::Database,
     external::{ak_api::AkApi, notification::NotificationClient, s3::S3Storage},
     service::{
@@ -32,7 +32,7 @@ pub async fn execute(
 
     info!("Seeding database from CSV file: {:?}", csv_path);
     let database = Database::connect(&settings.database).await?;
-    let ak_api = AkApi::new(&settings.ak)?;
+    let ak_api = AkApi::for_region(&settings.ak, Region::Cn)?;
     let storage = S3Storage::new(&settings.s3)?;
     let notification = NotificationClient::new(&settings.mailer)?;
     let version_check = VersionCheckService {
@@ -46,7 +46,7 @@ pub async fn execute(
         ak_api,
         notification,
         storage,
-        concurrent,
+        concurrent: AssetDownloadService::download_slots(concurrent),
     };
 
     for remote in versions {

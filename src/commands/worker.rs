@@ -1,6 +1,6 @@
 use crate::{
     AppResult,
-    config::AppSettings,
+    config::{AppSettings, Region},
     database::Database,
     external::{
         ak_api::AkApi, github::GithubClient, kubernetes::KubernetesClient,
@@ -29,8 +29,7 @@ fn launcher_service(
     let Some(config) = &settings.launcher else {
         return Ok(None);
     };
-    let mut service = LauncherArchiveService::new(config, database.clone(), storage.clone())?;
-    service.trigger_gamedata = !settings.gamedata_regions().is_empty();
+    let service = LauncherArchiveService::new(config, database.clone(), storage.clone())?;
     Ok(Some((
         service,
         Duration::from_secs(config.poll_interval_seconds),
@@ -45,7 +44,6 @@ pub async fn execute(
 ) -> AppResult<()> {
     info!("Starting worker...");
     let database = Database::connect(&settings.database).await?;
-    let ak_api = AkApi::new(&settings.ak)?;
     let notification = NotificationClient::new(&settings.mailer)?;
     let s3 = S3Storage::new(&settings.s3)?;
     let launcher = launcher_service(settings, &database, &s3)?;
@@ -66,22 +64,33 @@ pub async fn execute(
         None
     };
 
-    let sync_worker = SyncWorker::new(
-        VersionCheckService {
-            database: database.clone(),
-            ak_api: ak_api.clone(),
-            notification: notification.clone(),
-            schedule_extraction: kubernetes.is_some(),
-        },
-        AssetDownloadService {
-            database: database.clone(),
-            ak_api,
-            notification,
-            storage: s3,
-            concurrent,
-        },
-        Duration::from_secs(poll_interval_seconds),
-    );
+    let slots = AssetDownloadService::download_slots(concurrent);
+    let mut sync_workers = Vec::new();
+    for &region in &settings.ak.regions {
+        let ak_api = AkApi::for_region(&settings.ak, region)?;
+        // Notification links point to the CN-only diff page.
+        let mailer = if region == Region::Cn {
+            notification.clone()
+        } else {
+            NotificationClient::Empty
+        };
+        sync_workers.push(SyncWorker {
+            version_check: VersionCheckService {
+                database: database.clone(),
+                ak_api: ak_api.clone(),
+                notification: mailer.clone(),
+                schedule_extraction: kubernetes.is_some(),
+            },
+            download: AssetDownloadService {
+                database: database.clone(),
+                ak_api,
+                notification: mailer,
+                storage: s3.clone(),
+                concurrent: slots.clone(),
+            },
+            poll_interval: Duration::from_secs(poll_interval_seconds),
+        });
+    }
 
     let gamedata_root = PathBuf::from(&settings.torappu.asset_base_path).join("gamedata");
     let import_service = AssetMappingImportService {
@@ -122,18 +131,11 @@ pub async fn execute(
         }
     };
     tokio::select! {
-        () = crate::worker::torappu::run(&database, kubernetes.as_ref(), settings.gamedata_regions()) => {
-            sync_worker.stop();
-        }
-        () = launcher_loop => {
-            sync_worker.stop();
-        }
-        () = sync_worker.run() => {
-            info!("Worker loop exited.");
-        }
+        () = crate::worker::torappu::run(&database, kubernetes.as_ref(), &settings.ak.regions) => {}
+        () = launcher_loop => {}
+        _ = futures::future::join_all(sync_workers.iter().map(SyncWorker::run)) => {}
         () = runtime::shutdown_signal() => {
             info!("Shutdown signal received, stopping worker...");
-            sync_worker.stop();
         }
     }
 
