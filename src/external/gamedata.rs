@@ -28,7 +28,7 @@ pub enum GamedataStatus {
 
 /// A version directory name: exactly one plain path segment, never the
 /// floating `latest` alias.
-fn is_version_name(name: &str) -> bool {
+pub(crate) fn is_version_name(name: &str) -> bool {
     let mut components = Path::new(name).components();
     matches!(
         (components.next(), components.next()),

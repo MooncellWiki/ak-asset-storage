@@ -1,9 +1,11 @@
 use crate::{
-    AppResult,
+    AppError, AppResult,
+    config::Region,
     database::{
         Database,
         row::{AssetMappingRow, AssetMappingStatus, NodeType},
     },
+    external::gamedata::is_version_name,
 };
 use anyhow::{Context, anyhow};
 use serde::Deserialize;
@@ -23,22 +25,23 @@ pub struct AssetMappingImportService {
 }
 
 impl AssetMappingImportService {
-    pub async fn import_by_res_version(&self, res_version: &str, is_new: bool) -> AppResult<()> {
-        self.import_from_version_dir(&self.gamedata_root.join(res_version), is_new)
-            .await
-    }
-
-    pub async fn import_from_version_dir(&self, version_dir: &Path, is_new: bool) -> AppResult<()> {
-        let res_version = version_dir
-            .file_name()
-            .and_then(std::ffi::OsStr::to_str)
-            .context("Failed to extract res version from version dir")?;
+    pub async fn import_by_res_version(
+        &self,
+        region: Region,
+        res_version: &str,
+        is_new: bool,
+    ) -> AppResult<()> {
+        if !is_version_name(res_version) {
+            return Err(AppError::InvalidInput(
+                "Expected a resource version, not a path or alias".into(),
+            ));
+        }
 
         let version = self
             .database
-            .get_version_by_res(res_version)
+            .get_version_by_res(region, res_version)
             .await?
-            .ok_or_else(|| anyhow!("Version not found for res {res_version}"))?;
+            .ok_or_else(|| anyhow!("Version not found for {} res {res_version}", region.code()))?;
 
         if is_new && version.asset_mapping_status != AssetMappingStatus::Pending {
             info!(
@@ -48,7 +51,12 @@ impl AssetMappingImportService {
             return Ok(());
         }
 
-        let manifest_path = version_dir.join(MANIFEST_NAME);
+        let mut manifest_path = self.gamedata_root.clone();
+        if region != Region::Cn {
+            manifest_path.push(region.code());
+        }
+        manifest_path.push(res_version);
+        manifest_path.push(MANIFEST_NAME);
         let mappings = parse_manifest(&manifest_path, res_version)?;
 
         let version_id = version
@@ -71,7 +79,10 @@ impl AssetMappingImportService {
             return Err(anyhow!("Asset mapping import already running for {res_version}").into());
         }
 
-        info!("asset mapping import finished for {res_version}");
+        info!(
+            region = region.code(),
+            "asset mapping import finished for {res_version}"
+        );
         Ok(())
     }
 }

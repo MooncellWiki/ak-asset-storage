@@ -393,3 +393,137 @@ async fn android_regions_archive_all_bundles_and_extract_only_subsequent_version
     server.abort();
     env.shutdown().await;
 }
+
+#[tokio::test]
+#[ignore = "e2e: requires PostgreSQL, RustFS, rc and plocate; see e2e/README.md"]
+async fn cli_region_scopes_backfill_manifest_and_worker_to_jp() {
+    use std::time::Duration;
+    const OLD: &str = "26-05-20-12-59-09_e8f456";
+    const CURRENT: &str = "26-05-27-13-32-37_d44f28";
+    const NEXT: &str = "26-05-28-13-32-37-12345678";
+    let env = TestEnv::bootstrap_worker_with_kubernetes().await;
+    let db = support::connect_database().await;
+    let cn_id = env.create_version_for_manifest_test(CURRENT, false).await;
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let mut settings: AppSettings =
+        toml::from_str(&fs::read_to_string(env.config_path()).unwrap()).unwrap();
+    assert_eq!(settings.ak.regions, [Region::Cn]);
+    settings.ak.endpoints.insert(
+        Region::Jp,
+        AkApiConfig {
+            conf_url: base.clone(),
+            asset_url: base,
+        },
+    );
+    fs::write(env.config_path(), toml::to_string(&settings).unwrap()).unwrap();
+    let cdn = env.runtime_dir().join("jp");
+    for res in [OLD, CURRENT, NEXT] {
+        let dir = cdn.join(res);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("hot_update_list.json"),
+            json!({
+                "versionId": res, "abInfos": [ab_info("jp.ab", res.as_bytes())]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        if res != CURRENT {
+            write_asset(&dir, "jp.ab", res.as_bytes());
+        }
+    }
+    fs::write(
+        cdn.join("version"),
+        json!({"resVersion":NEXT, "clientVersion":"3.0.0"}).to_string(),
+    )
+    .unwrap();
+    let router = axum::Router::new().fallback_service(ServeDir::new(&cdn));
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let command = |name: &str| {
+        let mut cmd = support::build_binary_command();
+        cmd.args([name, "--region", "jp", "-c"])
+            .arg(env.config_path());
+        cmd
+    };
+
+    // Historical imports never enqueue extraction, even for the second version.
+    // Report a failed download to the caller, then resume on the next invocation.
+    let csv = env.runtime_dir().join("jp.csv");
+    fs::write(&csv, format!("{OLD},1.0.0\r\n{CURRENT},2.0.0\r\n")).unwrap();
+    let seed = || {
+        let mut cmd = command("seed");
+        cmd.arg("--csv-path").arg(&csv);
+        cmd
+    };
+    let failed = seed().output().await.unwrap();
+    assert!(!failed.status.success());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("404 Not Found"));
+    let versions = db.query_region_versions(Region::Jp).await.unwrap();
+    assert_eq!(versions.len(), 2);
+    assert!(versions[0].is_ready && !versions[1].is_ready);
+    write_asset(&cdn.join(CURRENT), "jp.ab", CURRENT.as_bytes());
+    assert!(seed().status().await.unwrap().success());
+    assert_eq!(
+        sqlx::query_scalar!("SELECT count(*) FROM torappu_jobs")
+            .fetch_one(db.pool())
+            .await
+            .unwrap(),
+        Some(0)
+    );
+    let jp_id = versions[1].id;
+    assert!(db.get_version_by_id(jp_id).await.unwrap().unwrap().is_ready);
+    assert!(bundle_file_ids(&db, jp_id).await.contains_key("jp.ab"));
+    env.assert_s3_state().await;
+
+    // The CN row has the same resVersion. Only the regional manifest exists.
+    let dir = env.runtime_dir().join("asset/gamedata/JP").join(CURRENT);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("resource_manifest_idx.json"),
+        json!({
+            "bundles": [{"name": "jp.ab"}],
+            "assetToBundleList": [{"assetName": "arts/jp", "bundleIndex": 0}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    assert!(
+        command("import-manifest")
+            .args(["--res-version", CURRENT])
+            .status()
+            .await
+            .unwrap()
+            .success()
+    );
+    let mapping = db
+        .get_asset_mapping_detail(jp_id, "arts/jp")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(mapping.bundle_path, "jp.ab");
+    assert!(mapping.bundle_size.is_some());
+
+    // The override must reach both Android polling and the Torappu queue.
+    let mut worker = command("worker")
+        .env("KUBECONFIG", env.kubeconfig().unwrap())
+        .spawn()
+        .unwrap();
+    let job = env
+        .wait_for_created_job(Duration::from_secs(20))
+        .await
+        .unwrap();
+    assert_eq!(
+        job.args,
+        [
+            "3.0.0", NEXT, "--region", "JP", "-c", "2.0.0", "-r", CURRENT
+        ]
+    );
+    worker.kill().await.unwrap();
+    let cn = db.get_version_by_id(cn_id).await.unwrap().unwrap();
+    assert!(!cn.is_ready);
+    assert_eq!(cn.asset_mapping_status, AssetMappingStatus::Pending);
+    server.abort();
+    env.shutdown().await;
+}

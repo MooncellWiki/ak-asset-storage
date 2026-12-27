@@ -38,13 +38,13 @@ fn launcher_service(
 
 pub async fn execute(
     settings: &AppSettings,
+    regions: &[Region],
     concurrent: usize,
     poll_interval_seconds: u64,
     watch_timing: WatchTiming,
 ) -> AppResult<()> {
-    info!("Starting worker...");
+    info!(android_regions = ?regions, "Starting worker...");
     let database = Database::connect(&settings.database).await?;
-    let notification = NotificationClient::new(&settings.mailer)?;
     let s3 = S3Storage::new(&settings.s3)?;
     let launcher = launcher_service(settings, &database, &s3)?;
 
@@ -66,14 +66,9 @@ pub async fn execute(
 
     let slots = AssetDownloadService::download_slots(concurrent);
     let mut sync_workers = Vec::new();
-    for &region in &settings.ak.regions {
+    for &region in regions {
         let ak_api = AkApi::for_region(&settings.ak, region)?;
-        // Notification links point to the CN-only diff page.
-        let mailer = if region == Region::Cn {
-            notification.clone()
-        } else {
-            NotificationClient::Empty
-        };
+        let mailer = NotificationClient::for_region(settings.mailer.as_ref(), region)?;
         sync_workers.push(SyncWorker {
             version_check: VersionCheckService {
                 database: database.clone(),
@@ -131,7 +126,7 @@ pub async fn execute(
         }
     };
     tokio::select! {
-        () = crate::worker::torappu::run(&database, kubernetes.as_ref(), &settings.ak.regions) => {}
+        () = crate::worker::torappu::run(&database, kubernetes.as_ref(), regions) => {}
         () = launcher_loop => {}
         _ = futures::future::join_all(sync_workers.iter().map(SyncWorker::run)) => {}
         () = runtime::shutdown_signal() => {

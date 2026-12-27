@@ -42,7 +42,7 @@ pub struct AkApiConfig {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct AndroidConfig {
-    // Keep the original [ak] keys for CN and historical seed imports.
+    // Keep the original [ak] keys for CN.
     #[serde(flatten)]
     pub cn: AkApiConfig,
     #[serde(default = "default_regions")]
@@ -67,11 +67,13 @@ pub use LauncherRegion as Region;
     Hash,
     Deserialize,
     Serialize,
+    clap::ValueEnum,
     sqlx::Type,
     schemars::JsonSchema,
     utoipa::ToSchema,
 )]
 #[serde(rename_all = "UPPERCASE")]
+#[value(rename_all = "UPPERCASE")]
 #[sqlx(type_name = "text", rename_all = "UPPERCASE")]
 pub enum LauncherRegion {
     #[serde(alias = "cn")]

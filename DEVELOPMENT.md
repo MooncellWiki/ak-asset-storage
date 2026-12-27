@@ -103,7 +103,7 @@ Job 会把 `tmp/asset` 挂载到容器内的 `/app/storage`（`STORAGE_DIR=/app/
 按 `ak.regions` 分别轮询 Android 的 `version` 接口，默认仅 CN。台服使用 GRYPHLINE 配置服务和独立的资源 CDN，韩、日、英服使用各自的 Yostar 地址。可通过 `[ak.endpoints.JP]` 等配置覆盖单服的 `conf_url` 和 `asset_url`。PC 启动器配置、清单变更和补录均不影响 Android 调度。
 
 1. 每服首次发现资源版本时，worker 保存热更清单并归档全部 AB。重复的 `resVersion` 直接跳过，单独变动客户端版本不会触发解包。
-2. 从该服第二个资源版本开始，若配置了 `[torappu.kubernetes]`，新版本和引用同服上一版的 `torappu_jobs` 记录在一个事务中提交。下载和解包各自推进。移除某一区服会暂停该服轮询、下载和待提交的解包请求，重新启用后恢复。国服 `seed` 和手动补录不会入队。
+2. 从该服第二个资源版本开始，若配置了 `[torappu.kubernetes]`，新版本和引用同服上一版的 `torappu_jobs` 记录在一个事务中提交。下载和解包各自推进。移除某一区服会暂停该服轮询、下载和待提交的解包请求，重新启用后恢复。各服的 `seed` 和手动补录都不会入队。
 3. worker 每 5 秒检查队列，按版本入库顺序向同一个 `job_name` 提交任务。自动和手动任务共用该名称。遇到正在运行的 Job 时等待 15 秒，提交失败或 worker 中断后可在 2 分钟租约到期后重试。Kubernetes 接受任务后出队，已启动的 Job 执行失败不会自动重新入队。
 
 镜像入口保持 `torappu run`。国服沿用原参数，外服附加 `--region` 并传入已入库的版本对。例如日服任务等价于以下命令。
@@ -143,9 +143,20 @@ kubectl -n ak-dev logs -f job/ak-asset-job-dev
 
 ### 补录历史 Android 资源版本
 
-各区服的 Android 资源版本按完整的 `res`（前缀格式 `YY-MM-DD-HH-MM-SS`）字节序从小到大排列，API、外键和游标则使用数字 `id` 引用版本，因此补录历史版本可以按任意顺序写入，`(region, res)` 唯一约束会自动防止重复。以下示例补录国服。
+各区服的 Android 资源版本按完整的 `res`（前缀格式 `YY-MM-DD-HH-MM-SS`）字节序从小到大排列，API、外键和游标则使用数字 `id` 引用版本，因此补录历史版本可以按任意顺序写入，`(region, res)` 唯一约束会自动防止重复。
 
-**操作步骤：**
+如果上游仍可提供热更清单和 AB，可用 `seed` 补录。每个 CSV 只放一个区服的版本，每行依次为资源版本和客户端版本，无表头。例如补录日服。
+
+```bash
+printf '%s,%s\n' "$res" "$client" > jp.csv
+ak-asset-storage seed -c config.toml --region JP --csv-path jp.csv
+```
+
+`seed` 会下载该服所有待完成版本，包括此前中断的下载。下载失败时命令返回非零退出码，补齐源文件后可重新执行。外服清单中的 `versionId` 必须与 CSV 的资源版本一致。
+
+若已有解包生成的 `resource_manifest_idx.json`，可执行 `ak-asset-storage import-manifest --region JP --res-version "$res"` 导入映射。该命令按区服和资源版本查找记录。相对于 `torappu.asset_base_path`，日服清单位于 `gamedata/JP/<res>/`，国服沿用 `gamedata/<res>/`。两个命令省略区服时均默认 CN。
+
+**从本地热更清单补录国服**
 
 1. 准备好对应版本的原始清单文件，保存为当前目录下的 `hot_update_list.json`（可从 `<asset_url>/<res>/hot_update_list.json` 或历史归档获取），并确认 `worker` 配置的 `[ak].asset_url` 可访问该版本的资源包。
    > 若历史清单缺少 `versionId` 字段，请先通过归档路径或下载记录核对版本号——清单错配会导致 worker 误用旧版资源包并将错误记录标记为就绪。
@@ -198,7 +209,7 @@ SELECT region, id, res, client, is_ready FROM versions ORDER BY region, res COLL
 
 ### 补录历史 PC 客户端清单
 
-该命令支持 CN 和 TW 的 `game_files`。台服的元数据文件需包含 `"region": "TW"`，省略 `region` 时沿用国服默认值。不同区服的同版本清单各自保存。
+该命令支持 CN 和 TW 的 `game_files`。可用 `--region TW` 为整批台服文件指定区服。省略参数时，逐个读取元数据的 `region`，缺省为 CN。参数和文件声明的区服冲突时，该文件导入失败，之前已提交的版本保留。不同区服的同版本清单各自保存。
 
 传入一个或多个包含版本元信息的 `.meta.json` 文件（含 `version`、`client_version`、`file_path`、`game_files_md5`，可选本地密文路径 `game_files_path`，相对路径以该 `.meta.json` 所在目录为基准）：
 

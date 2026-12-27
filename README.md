@@ -75,6 +75,20 @@ docker buildx build --build-context frontend=dist .
 | `ak-asset-storage import-story-usage`                      | 手动导入剧情资源引用索引                                                  |
 | `ak-asset-storage version`                                 | 输出当前版本与构建提交号                                                  |
 
+### 手动选服
+
+Android 命令接受 `CN`、`TW`、`KR`、`JP`、`EN`，大小写均可。
+
+```bash
+ak-asset-storage worker --region JP,KR
+ak-asset-storage seed --region JP --csv-path versions.csv
+ak-asset-storage import-manifest --region JP --res-version "$res"
+```
+
+- `worker` 默认读取 `ak.regions`。指定 `--region` 会在本次运行中覆盖 Android 轮询、下载和解包队列的区服范围。`--region JP --region KR` 与 `--region JP,KR` 等效。PC 归档和目录监听保持原配置。
+- `seed` 和 `import-manifest` 每次选择一个区服，默认 CN，无需事先将该服加入 `ak.regions`。CSV 每行写 `resVersion,clientVersion`，不带表头。补录只归档 AB，不触发解包。
+- `import-launcher-manifest` 支持 `--region CN` 和 `--region TW`，适用于历史 `game_files` 清单。参数必须与文件中声明的区服一致。
+
 ## 配置说明
 
 应用使用 TOML 配置文件，完整字段见 [example.toml](example.toml)。
@@ -120,7 +134,7 @@ asset_url = "https://ak.hycdn.cn/assetbundle/official/Android/assets"
 
 - 每服独立轮询，按区服和 `resVersion` 判重。首次入库只归档 AB。以后每次发现新资源版本，worker 归档全部 `abInfos`，同时按配置提交解包任务。未变化的文件复用同服已完成版本里的记录。所有区服共用 `worker --concurrent` 个下载名额。
 - 解包需要配置 `[torappu.kubernetes]` 并使用支持 [分服解包](https://github.com/MooncellWiki/torappu/pull/146) 的镜像。各服共用原 Job 名称和镜像入口。国服保留完整任务，外服默认执行 GameData、StoryArchive 和 LevelArchive。详见[自动调度](DEVELOPMENT.md#自动调度)。
-- `[launcher]` 只控制 PC 客户端归档。邮件通知、前端版本列表和清单导入仍针对国服。
+- `[launcher]` 只控制 PC 客户端归档。邮件通知、前端版本列表和清单自动监听仍针对国服。
 - 上线时先迁移数据库并升级 server 和 worker，再启用外服。已有 Android 记录自动归入 CN。首次归档会下载每个新增区服的完整清单所列资源，请预留带宽和存储空间。
 
 ### 资源包查询
@@ -161,7 +175,7 @@ download_timeout_seconds = 900
 - **去重与存储路径**：文件校验通过后，原始字节流上传至对象存储的 `launcher/blobs/<前2位>/<次2位>/<后60位>`（按文件 SHA-256 分片），与 Android 的 ZIP 归档互不干扰。网关将 `/storage/launcher/blobs/...` 路由到对应对象前缀即可通过前端和 MCP 直接下载。
 - **磁盘与对象存储注意**：下载过程会流式写入临时文件并校验，请确保 `TMPDIR` 所在分区能容纳 `concurrency × 最大单文件体积`；建议为存储桶配置生命周期规则，定期清理进程异常中断遗留的分片上传碎片。
 - **失败重试与恢复**：单文件归档失败会按退避间隔重试最多 `max_retries` 次；遇到新版本再次包含该文件或重启 `worker` 时会重新排队尝试，也会自动改试同一内容的其他已知版本源路径。
-- **补录国服和台服历史版本**：台服元数据需指定 `"region": "TW"`，省略时默认为 CN。支持传入 `.meta.json`（含 `version`、`client_version`、`file_path`、`game_files_md5`，可选本地密文 `game_files_path`）批量补录，已导入的版本会自动跳过：
+- **补录国服和台服历史版本**：台服可传 `--region TW` 或在元数据中指定 `"region": "TW"`，两处均省略时默认为 CN。支持传入 `.meta.json`（含 `version`、`client_version`、`file_path`、`game_files_md5`，可选本地密文 `game_files_path`）批量补录，已导入的版本会自动跳过：
 
   ```bash
   ak-asset-storage import-launcher-manifest -c config.toml \

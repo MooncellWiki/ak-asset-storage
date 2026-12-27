@@ -4,7 +4,8 @@ use crate::{
     external::launcher::{LauncherClient, LauncherPublication},
     service::launcher_archive::import_publication,
 };
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
+use clap::ValueEnum;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
 use tracing::info;
@@ -19,22 +20,46 @@ struct ManifestMetadata {
     game_files_path: Option<PathBuf>,
 }
 
-pub async fn execute(settings: &AppSettings, metadata_paths: &[PathBuf]) -> Result<()> {
+pub(super) fn parse_region(value: &str) -> Result<LauncherRegion, String> {
+    LauncherRegion::from_str(value, true)
+        .ok()
+        .filter(|region| region.uses_game_files())
+        .ok_or_else(|| "game_files imports require CN or TW".to_owned())
+}
+
+pub async fn execute(
+    settings: &AppSettings,
+    region: Option<LauncherRegion>,
+    metadata_paths: &[PathBuf],
+) -> Result<()> {
     let database = Database::connect(&settings.database).await?;
     let config = settings.launcher.clone().unwrap_or_default();
     let client = LauncherClient::new(&config)?;
     for path in metadata_paths {
-        import_metadata(&database, &client, path)
+        import_metadata(&database, &client, region, path)
             .await
             .with_context(|| format!("import launcher metadata {}", path.display()))?;
     }
     Ok(())
 }
 
-async fn import_metadata(database: &Database, client: &LauncherClient, path: &Path) -> Result<()> {
+async fn import_metadata(
+    database: &Database,
+    client: &LauncherClient,
+    region: Option<LauncherRegion>,
+    path: &Path,
+) -> Result<()> {
     let bytes = tokio::fs::read(path).await?;
     let metadata: ManifestMetadata = serde_json::from_slice(&bytes)?;
-    let region = metadata.region.unwrap_or(LauncherRegion::Cn);
+    if let (Some(selected), Some(declared)) = (region, metadata.region) {
+        ensure!(
+            selected == declared,
+            "--region {} conflicts with metadata region {}",
+            selected.code(),
+            declared.code()
+        );
+    }
+    let region = region.or(metadata.region).unwrap_or(LauncherRegion::Cn);
     let publication = LauncherPublication {
         package_version: metadata.version,
         game_version: metadata.client_version,

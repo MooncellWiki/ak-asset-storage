@@ -1057,7 +1057,7 @@ impl AkAssetMcpServer {
             return self
                 .state
                 .database
-                .get_version_by_res(res_version)
+                .get_version_by_res(crate::config::Region::Cn, res_version)
                 .await
                 .map_err(|error| mcp_error(&error));
         }

@@ -74,8 +74,12 @@ impl Database {
         version_row!(self, "id = $1", id)
     }
 
-    pub async fn get_version_by_res(&self, res: &str) -> AppResult<Option<VersionRow>> {
-        version_row!(self, "region = 'CN' AND res = $1", res)
+    pub async fn get_version_by_res(
+        &self,
+        region: Region,
+        res: &str,
+    ) -> AppResult<Option<VersionRow>> {
+        version_row!(self, "region = $1 AND res = $2", region.code(), res)
     }
 
     pub async fn get_latest_version(&self) -> AppResult<Option<VersionRow>> {

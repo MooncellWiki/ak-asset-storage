@@ -843,7 +843,7 @@ pub async fn wait_for_asset_mapping_status(
     timeout: Duration,
 ) -> TestResult<()> {
     wait_for(timeout, Duration::from_secs(1), || async {
-        match database.get_version_by_res(res_version).await {
+        match database.get_version_by_res(ak_asset_storage::config::Region::Cn, res_version).await {
             Ok(Some(version)) => version.asset_mapping_status == expected_status,
             Ok(None) | Err(_) => false,
         }
@@ -1184,7 +1184,7 @@ pub fn spawn_worker_with_concurrency(
         .unwrap()
 }
 
-fn build_binary_command() -> Command {
+pub(super) fn build_binary_command() -> Command {
     let mut cmd = Command::new(binary_path());
     cmd.arg("--worker-threads").arg("1").kill_on_drop(true);
     // The config file is the single source of secrets under test; ambient
