@@ -128,6 +128,7 @@ cbc = { version = "0.2.1", features = [
 ] }
 hex = "0.4.3"
 md-5 = "0.11.0"
+crc = "3.4.0"
 sha2 = "0.11.3"
 tempfile = "3.27.0"
 tracing = { workspace = true }

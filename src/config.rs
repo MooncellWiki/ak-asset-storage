@@ -36,10 +36,48 @@ pub struct AkApiConfig {
     pub asset_url: String,
 }
 
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Deserialize,
+    Serialize,
+    schemars::JsonSchema,
+    utoipa::ToSchema,
+)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum LauncherRegion {
+    #[serde(alias = "cn")]
+    Cn,
+    #[serde(alias = "kr")]
+    Kr,
+    #[serde(alias = "jp")]
+    Jp,
+    #[serde(alias = "en")]
+    En,
+}
+
+impl LauncherRegion {
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Cn => "CN",
+            Self::Kr => "KR",
+            Self::Jp => "JP",
+            Self::En => "EN",
+        }
+    }
+}
+
 /// Opt-in PC launcher tracking. Omitting this section leaves Android unchanged.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct LauncherConfig {
+    pub regions: Vec<LauncherRegion>,
+    pub yostar_version: String,
     pub latest_url: String,
     pub request: serde_json::Value,
     /// Hex-encoded AES-256 key and CBC IV used by `game_files`.
@@ -62,6 +100,8 @@ pub struct LauncherConfig {
 impl Default for LauncherConfig {
     fn default() -> Self {
         Self {
+            regions: vec![LauncherRegion::Cn],
+            yostar_version: "1.8.1".into(),
             latest_url: "https://launcher.hypergryph.com/api/proxy/batch_proxy".into(),
             request: serde_json::json!({
                 "seq": "5",
@@ -109,6 +149,15 @@ impl LauncherConfig {
     }
 
     fn validate(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            !self.regions.is_empty()
+                && self.regions.iter().collect::<HashSet<_>>().len() == self.regions.len(),
+            "launcher.regions must contain distinct regions"
+        );
+        anyhow::ensure!(
+            !self.yostar_version.trim().is_empty(),
+            "empty launcher.yostar_version"
+        );
         let url = reqwest::Url::parse(&self.latest_url)
             .map_err(|err| AppError::Application(err.into()))?;
         anyhow::ensure!(
@@ -543,8 +592,23 @@ mod tests {
                 None
             })
             .unwrap();
-        assert_eq!(enabled.launcher.unwrap().poll_interval_seconds, 300);
+        let defaults = enabled.launcher.unwrap();
+        assert_eq!(defaults.poll_interval_seconds, 300);
+        assert_eq!(defaults.regions, [LauncherRegion::Cn]);
+        let overseas = AppSettings::from_toml(
+            &format!("{content}\n[launcher]\nregions = ['KR', 'jp', 'EN']\n"),
+            |_| None,
+        )
+        .unwrap();
+        assert_eq!(
+            overseas.launcher.unwrap().regions,
+            [LauncherRegion::Kr, LauncherRegion::Jp, LauncherRegion::En]
+        );
         for field in [
+            "regions = []",
+            "regions = ['CN', 'cn']",
+            "regions = ['TW']",
+            "yostar_version = ''",
             "concurrency = 0",
             "concurrency = 9",
             "retry_interval_seconds = 0",

@@ -5,7 +5,7 @@
 ## 功能概览
 
 - **Android 热更追踪与归档**：定时轮询官服版本接口，按内容哈希去重将 AssetBundle 归档至 S3 对象存储，并按资源版本时间顺序维护版本记录。
-- **PC 客户端归档（可选）**：独立追踪 PC 官服启动器版本与安装文件清单，按文件校验值去重归档原始文件，支持跨版本对比和历史文件下载。
+- **PC 客户端归档（可选）**：独立追踪国服、韩服、日服和英文服的 PC 客户端版本与安装文件清单，按文件校验值去重归档原始文件，支持跨版本对比和历史文件下载。
 - **自动触发解包**：检测到新版本后通过 Kubernetes Job 拉起 [Torappu](https://github.com/MooncellWiki/torappu) 执行差分解包，并监听解包目录自动导入资源清单、物品需求与剧情资源索引。
 - **Web 界面与只读接口**：内置基于 [PRTS Design](https://mooncellwiki.github.io/prts-design/) 的前端页面，提供版本列表、变更对比、资源清单、文件预览、剧情资源检索与 PC 客户端归档浏览；同时暴露 REST API（附 `/api/v1/scalar` 交互文档）和可选的 MCP 只读接口。
 
@@ -109,10 +109,17 @@ docker buildx build --build-context frontend=dist .
 
 ### PC 客户端归档（可选）
 
-在 `worker` 配置中加入 `[launcher]` 段即可开启 PC 官服客户端追踪（默认不启用，也不会触发 Torappu 解包 Job）：
+在 `worker` 配置中加入 `[launcher]` 即可开启 PC 客户端追踪。省略整个配置段会关闭此功能，仅添加空段则沿用国服默认值。以下示例启用四个区服，若只需要海外服，移除 `"CN"` 即可。
 
 ```toml
 [launcher]
+regions = [
+  "CN",
+  "KR",
+  "JP",
+  "EN"
+]
+yostar_version = "1.8.1"
 poll_interval_seconds = 300
 concurrency = 4
 retry_interval_seconds = 60
@@ -122,10 +129,13 @@ download_timeout_seconds = 900
 
 关键说明：
 
-- **去重与存储路径**：文件内容按校验值与大小全局去重，原始字节流上传至对象存储的 `launcher/blobs/<前2位>/<次2位>/<后60位>`（按文件 SHA-256 分片），与 Android 的 ZIP 归档互不干扰。网关将 `/storage/launcher/blobs/...` 路由到对应对象前缀即可通过前端和 MCP 直接下载。
+- 各区服并行轮询，共用 `concurrency` 个归档任务。单个区服请求失败不影响其他区服，也不会触发 Torappu 解包 Job。更新时请一并升级 server 与 worker，并应用数据库迁移。旧记录自动归入 CN。
+- 国服保留加密的 `game_files` 清单和文件 MD5。KR、JP、EN 通过 Yostar 的 `game/config`、`game/config/json` 和 `advanced/game/download/cdn` 获取版本、清单及主备下载地址。上游只提供一个版本号，安装包版本和游戏版本均保留该原始字符串。原始 JSON 清单按字节保存，清单 MD5 在本地计算，同版本重新发布的不同清单会分别保留。
+- 海外服校验文件大小和 CRC64/XZ，接口以十进制字符串返回 `crc64`，此时 `md5` 为空。相同内容按校验算法、校验值与大小跨版本、跨区服去重。上游路径去掉开头的斜线后若重复，仅在大小和校验值一致时合并。
+- **去重与存储路径**：文件校验通过后，原始字节流上传至对象存储的 `launcher/blobs/<前2位>/<次2位>/<后60位>`（按文件 SHA-256 分片），与 Android 的 ZIP 归档互不干扰。网关将 `/storage/launcher/blobs/...` 路由到对应对象前缀即可通过前端和 MCP 直接下载。
 - **磁盘与对象存储注意**：下载过程会流式写入临时文件并校验，请确保 `TMPDIR` 所在分区能容纳 `concurrency × 最大单文件体积`；建议为存储桶配置生命周期规则，定期清理进程异常中断遗留的分片上传碎片。
 - **失败重试与恢复**：单文件归档失败会按退避间隔重试最多 `max_retries` 次；遇到新版本再次包含该文件或重启 `worker` 时会重新排队尝试，也会自动改试同一内容的其他已知版本源路径。
-- **补录历史版本**：支持传入 `.meta.json`（含 `version`、`client_version`、`file_path`、`game_files_md5`，可选本地密文 `game_files_path`）批量补录，已导入的版本会自动跳过：
+- **补录国服历史版本**：支持传入 `.meta.json`（含 `version`、`client_version`、`file_path`、`game_files_md5`，可选本地密文 `game_files_path`）批量补录，已导入的版本会自动跳过：
 
   ```bash
   ak-asset-storage import-launcher-manifest -c config.toml \
@@ -134,13 +144,13 @@ download_timeout_seconds = 900
 
 - **界面与接口**：前端页面位于 `/launcher`（支持 `/launcher?diff=3...4` 分享版本对比链接，两侧相同 ID 即浏览单版本文件）。核心只读接口如下，完整参数和响应结构见 `/api/v1/scalar`：
 
-| 接口                                          | 说明                                                                                 |
-| --------------------------------------------- | ------------------------------------------------------------------------------------ |
-| `GET /api/v1/launcher/releases`               | 分页列出 PC 版本及归档进度（`pending=true` 只看未完成，`before` / `limit` 游标分页） |
-| `GET /api/v1/launcher/releases/{id}`          | 查询单个版本元信息与归档进度                                                         |
-| `GET /api/v1/launcher/releases/{id}/files`    | 分页列出版本安装文件，支持路径关键词 `q` 与 `after` / `limit` 游标                   |
-| `GET /api/v1/launcher/diff?from=ID&to=ID`     | 分页对比两个版本的增删改文件                                                         |
-| `GET /api/v1/launcher/releases/{id}/manifest` | 下载数据库保存的原始加密 `game_files` 清单                                           |
+| 接口                                          | 说明                                                                                                |
+| --------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `GET /api/v1/launcher/releases`               | 分页列出 PC 版本及归档进度，可用 `region=JP`、`pending=true` 筛选，支持 `before` / `limit` 游标分页 |
+| `GET /api/v1/launcher/releases/{id}`          | 查询单个版本元信息与归档进度                                                                        |
+| `GET /api/v1/launcher/releases/{id}/files`    | 分页列出版本安装文件，支持路径关键词 `q` 与 `after` / `limit` 游标                                  |
+| `GET /api/v1/launcher/diff?from=ID&to=ID`     | 分页对比两个版本的增删改文件                                                                        |
+| `GET /api/v1/launcher/releases/{id}/manifest` | 下载原始清单，国服为加密 `game_files`，海外服为 `manifest.json`                                     |
 
 ### MCP 只读接口（可选）
 

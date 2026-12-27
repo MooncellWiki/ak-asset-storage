@@ -1,10 +1,21 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id AS \"id!\", package_version AS \"package_version!\", game_version AS \"game_version!\",\n            file_path AS \"file_path!\", manifest_md5 AS \"manifest_md5!\", discovered_at AS \"discovered_at!\", ready_at,\n            total_files AS \"total_files!\", archived_files AS \"archived_files!\", total_bytes AS \"total_bytes!\", archived_bytes AS \"archived_bytes!\"\n            FROM launcher_release_progress WHERE id = $1",
+  "query": "SELECT region AS \"region!\", id AS \"id!\", package_version AS \"package_version!\", game_version AS \"game_version!\",\n            file_path AS \"file_path!\", manifest_md5 AS \"manifest_md5!\", discovered_at AS \"discovered_at!\", ready_at,\n            total_files AS \"total_files!\", archived_files AS \"archived_files!\", total_bytes AS \"total_bytes!\", archived_bytes AS \"archived_bytes!\"\n            FROM launcher_release_progress WHERE id = $1",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
+        "name": "region!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "launcher_release_progress",
+            "name": "region"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
         "name": "id!",
         "type_info": "Int8",
         "origin": {
@@ -15,7 +26,7 @@
         }
       },
       {
-        "ordinal": 1,
+        "ordinal": 2,
         "name": "package_version!",
         "type_info": "Text",
         "origin": {
@@ -26,7 +37,7 @@
         }
       },
       {
-        "ordinal": 2,
+        "ordinal": 3,
         "name": "game_version!",
         "type_info": "Text",
         "origin": {
@@ -37,7 +48,7 @@
         }
       },
       {
-        "ordinal": 3,
+        "ordinal": 4,
         "name": "file_path!",
         "type_info": "Text",
         "origin": {
@@ -48,7 +59,7 @@
         }
       },
       {
-        "ordinal": 4,
+        "ordinal": 5,
         "name": "manifest_md5!",
         "type_info": "Text",
         "origin": {
@@ -59,7 +70,7 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 6,
         "name": "discovered_at!",
         "type_info": "Timestamptz",
         "origin": {
@@ -70,7 +81,7 @@
         }
       },
       {
-        "ordinal": 6,
+        "ordinal": 7,
         "name": "ready_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -81,7 +92,7 @@
         }
       },
       {
-        "ordinal": 7,
+        "ordinal": 8,
         "name": "total_files!",
         "type_info": "Int8",
         "origin": {
@@ -92,7 +103,7 @@
         }
       },
       {
-        "ordinal": 8,
+        "ordinal": 9,
         "name": "archived_files!",
         "type_info": "Int8",
         "origin": {
@@ -103,7 +114,7 @@
         }
       },
       {
-        "ordinal": 9,
+        "ordinal": 10,
         "name": "total_bytes!",
         "type_info": "Int8",
         "origin": {
@@ -114,7 +125,7 @@
         }
       },
       {
-        "ordinal": 10,
+        "ordinal": 11,
         "name": "archived_bytes!",
         "type_info": "Int8",
         "origin": {
@@ -141,8 +152,9 @@
       true,
       true,
       true,
+      true,
       true
     ]
   },
-  "hash": "4f5a0f2b1ce46b3cd8b81d88ec69597e5aea42857ee9f770df3eaf9270fb7023"
+  "hash": "6d0908eba8aacb73f62420c03fbfb501960039082aa847e6a91e3abc66946f2d"
 }

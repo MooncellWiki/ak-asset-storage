@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO launcher_releases (package_version, game_version, file_path, manifest_md5, encrypted_manifest) VALUES ($1, $2, $3, $4, $5) ON CONFLICT (package_version, manifest_md5) DO NOTHING RETURNING id",
+  "query": "INSERT INTO launcher_releases\n                (region, package_version, game_version, file_path, backup_file_path, manifest_md5, raw_manifest)\n             VALUES ($1, $2, $3, $4, $5, $6, $7)\n             ON CONFLICT (region, package_version, manifest_md5) DO NOTHING RETURNING id",
   "describe": {
     "columns": [
       {
@@ -21,6 +21,8 @@
         "Text",
         "Text",
         "Text",
+        "Text",
+        "Text",
         "Bytea"
       ]
     },
@@ -28,5 +30,5 @@
       false
     ]
   },
-  "hash": "fe7c93e0de6062fd5887bb5b657c3e38ebff660d9f1602fb52c11292e8e4d2df"
+  "hash": "f39c16865223b8adb12322f48914f127e75fa0ad9486c4e2d930854ab208bfbc"
 }

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO launcher_blobs (checksum, size) SELECT DISTINCT * FROM UNNEST($1::text[], $2::bigint[]) ORDER BY 1, 2 ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "Int8Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7aebe0d50d660a6137ec4a3dd54beb5fb8ec61d4ecd55160b6d020f060c64a96"
+}

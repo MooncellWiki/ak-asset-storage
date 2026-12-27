@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id FROM launcher_releases WHERE package_version = $1 AND manifest_md5 = $2",
+  "query": "SELECT id FROM launcher_releases WHERE region = $1 AND package_version = $2 AND manifest_md5 = $3",
   "describe": {
     "columns": [
       {
@@ -18,6 +18,7 @@
     "parameters": {
       "Left": [
         "Text",
+        "Text",
         "Text"
       ]
     },
@@ -25,5 +26,5 @@
       false
     ]
   },
-  "hash": "9d7d4eaf1158813b7ef49c5c6c5507d06e7bd243cd7919e1fdaed401b5d49eaf"
+  "hash": "95589698fbfbe4a83bad331f823161f45754559ba1637bc4329bf8ee0e686e21"
 }

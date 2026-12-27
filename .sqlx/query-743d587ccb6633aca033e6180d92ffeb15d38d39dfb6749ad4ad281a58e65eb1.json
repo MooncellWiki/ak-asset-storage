@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE launcher_blobs b SET retry_at = now(), attempts = 0, last_error = NULL\n            FROM launcher_entries e\n            WHERE e.release_id = $1 AND (b.checksum, b.size) = (e.checksum, e.size)\n                AND b.sha256 IS NULL AND b.last_error IS NOT NULL AND b.retry_at > now()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "743d587ccb6633aca033e6180d92ffeb15d38d39dfb6749ad4ad281a58e65eb1"
+}

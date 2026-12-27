@@ -1,4 +1,10 @@
-use crate::{AppError, AppResult, config::LauncherConfig, database::launcher::LauncherEntry};
+pub mod yostar;
+
+use crate::{
+    AppError, AppResult,
+    config::{LauncherConfig, LauncherRegion},
+    database::launcher::LauncherEntry,
+};
 use aes::cipher::{BlockModeDecrypt, KeyIvInit, block_padding::Pkcs7};
 use anyhow::{Context, ensure};
 use md5::{Digest, Md5};
@@ -8,6 +14,7 @@ use sha2::Sha256;
 use std::{collections::HashSet, path::Path, time::Duration};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
+static CRC64: crc::Crc<u64, crc::Table<16>> = crc::Crc::<u64, crc::Table<16>>::new(&crc::CRC_64_XZ);
 const MAX_MANIFEST_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -34,6 +41,11 @@ impl LauncherClient {
                 .map_err(|err| AppError::ExternalService(err.into()))?,
             config: config.clone(),
         })
+    }
+
+    #[must_use]
+    pub fn regions(&self) -> &[LauncherRegion] {
+        &self.config.regions
     }
 
     pub async fn latest(&self) -> AppResult<LauncherPublication> {
@@ -66,20 +78,7 @@ impl LauncherClient {
             .map_err(|err| AppError::ExternalService(err.into()))?
             .error_for_status()
             .map_err(|err| AppError::ExternalService(err.into()))?;
-        // A corrupt endpoint must not consume unbounded memory before parsing.
-        let mut response = response;
-        let mut ciphertext = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|err| AppError::ExternalService(err.into()))?
-        {
-            ensure!(
-                ciphertext.len() + chunk.len() <= MAX_MANIFEST_BYTES,
-                "launcher manifest exceeds 64 MiB"
-            );
-            ciphertext.extend_from_slice(&chunk);
-        }
+        let ciphertext = read_manifest(response).await?;
         let entries = self.manifest_entries(publication, &ciphertext)?;
         Ok((ciphertext, entries))
     }
@@ -134,6 +133,8 @@ impl LauncherClient {
             .error_for_status()
             .map_err(|err| AppError::ExternalService(err.into()))?;
         let mut file = tokio::fs::File::from_std(tempfile::tempfile()?);
+        let expected_crc = entry.checksum.strip_prefix("crc64:");
+        let mut crc = CRC64.digest();
         let mut md5 = Md5::new();
         let mut sha256 = Sha256::new();
         let mut size = 0_i64;
@@ -150,16 +151,28 @@ impl LauncherClient {
                 "launcher file exceeds manifest size: {}",
                 entry.path
             );
-            md5.update(&chunk);
+            if expected_crc.is_some() {
+                crc.update(&chunk);
+            } else {
+                md5.update(&chunk);
+            }
             sha256.update(&chunk);
             file.write_all(&chunk).await?;
         }
         ensure!(size == entry.size, "launcher size mismatch: {}", entry.path);
-        ensure!(
-            hex::encode(md5.finalize()) == entry.md5,
-            "launcher MD5 mismatch: {}",
-            entry.path
-        );
+        if let Some(expected) = expected_crc {
+            ensure!(
+                crc.finalize().to_string() == expected,
+                "launcher CRC64 mismatch: {}",
+                entry.path
+            );
+        } else {
+            ensure!(
+                hex::encode(md5.finalize()) == entry.checksum,
+                "launcher MD5 mismatch: {}",
+                entry.path
+            );
+        }
         file.flush().await?;
         file.rewind().await?;
         Ok((file, hex::encode(sha256.finalize())))
@@ -249,10 +262,10 @@ pub fn parse_manifest(plaintext: &str) -> anyhow::Result<Vec<LauncherEntry>> {
         }
         let mut entry: LauncherEntry = serde_json::from_str(line)
             .with_context(|| format!("invalid launcher manifest line {}", index + 1))?;
-        entry.md5.make_ascii_lowercase();
+        entry.checksum.make_ascii_lowercase();
         validate_path(&entry.path)?;
         ensure!(
-            valid_hex(&entry.md5, 32) && entry.size >= 0,
+            valid_hex(&entry.checksum, 32) && entry.size >= 0,
             "invalid launcher file metadata: {}",
             entry.path
         );
@@ -297,4 +310,17 @@ pub fn file_url(base: &str, path: &str) -> anyhow::Result<Url> {
 
 fn valid_hex(value: &str, len: usize) -> bool {
     value.len() == len && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Bound the response even if Content-Length is absent or untrusted.
+async fn read_manifest(mut response: reqwest::Response) -> anyhow::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        ensure!(
+            bytes.len() + chunk.len() <= MAX_MANIFEST_BYTES,
+            "launcher manifest exceeds 64 MiB"
+        );
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
 }

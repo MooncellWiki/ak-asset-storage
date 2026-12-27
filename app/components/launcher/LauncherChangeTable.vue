@@ -76,7 +76,7 @@ export type LauncherChange = components["schemas"]["LauncherDiff"] & {
 
 /**
  * Compact, scannable PC client file table matching the Android diff table.
- * Full old/new sizes, MD5 hashes, and download actions live in LauncherFileDetail.
+ * Full old/new sizes, checksums, and download actions live in LauncherFileDetail.
  */
 const props = defineProps<{
   changes: LauncherChange[];

@@ -18,6 +18,8 @@
     </div>
 
     <KvList>
+      <dt>区服</dt>
+      <dd>{{ release.region }}</dd>
       <dt>安装包版本</dt>
       <dd class="release-summary__mono">{{ release.packageVersion }}</dd>
       <dt>游戏版本</dt>
@@ -53,7 +55,7 @@
       <a
         class="ak-btn ak-btn--sm"
         :href="manifestUrl"
-        title="下载服务器保存的原始加密 game_files 文件"
+        title="下载服务器保存的原始清单"
       >
         <AsIcon name="download" :size="16" />下载原始清单
       </a>

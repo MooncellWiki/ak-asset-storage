@@ -1,10 +1,21 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT p.id AS \"id!\", p.package_version AS \"package_version!\", p.game_version AS \"game_version!\",\n            p.file_path AS \"file_path!\", p.manifest_md5 AS \"manifest_md5!\", p.discovered_at AS \"discovered_at!\", p.ready_at,\n            p.total_files AS \"total_files!\", p.archived_files AS \"archived_files!\", p.total_bytes AS \"total_bytes!\", p.archived_bytes AS \"archived_bytes!\"\n            FROM (\n                SELECT r.id FROM launcher_releases r\n                WHERE (NOT $2 OR r.ready_at IS NULL)\n                  AND ($1::bigint IS NULL OR (launcher_version_key(r.package_version), r.id) <\n                    (SELECT launcher_version_key(c.package_version), c.id FROM launcher_releases c WHERE c.id = $1))\n                ORDER BY launcher_version_key(r.package_version) DESC, r.id DESC LIMIT $3\n            ) page\n            CROSS JOIN LATERAL (SELECT * FROM launcher_release_progress v WHERE v.id = page.id OFFSET 0) p\n            ORDER BY launcher_version_key(p.package_version) DESC, p.id DESC",
+  "query": "SELECT p.region AS \"region!\", p.id AS \"id!\", p.package_version AS \"package_version!\", p.game_version AS \"game_version!\",\n            p.file_path AS \"file_path!\", p.manifest_md5 AS \"manifest_md5!\", p.discovered_at AS \"discovered_at!\", p.ready_at,\n            p.total_files AS \"total_files!\", p.archived_files AS \"archived_files!\", p.total_bytes AS \"total_bytes!\", p.archived_bytes AS \"archived_bytes!\"\n            FROM (\n                SELECT r.id FROM launcher_releases r\n                WHERE (NOT $2 OR r.ready_at IS NULL) AND ($4::text IS NULL OR r.region = $4)\n                  AND ($1::bigint IS NULL OR (launcher_version_key(r.package_version), r.id) <\n                    (SELECT launcher_version_key(c.package_version), c.id FROM launcher_releases c WHERE c.id = $1))\n                ORDER BY launcher_version_key(r.package_version) DESC, r.id DESC LIMIT $3\n            ) page\n            CROSS JOIN LATERAL (SELECT * FROM launcher_release_progress v WHERE v.id = page.id OFFSET 0) p\n            ORDER BY launcher_version_key(p.package_version) DESC, p.id DESC",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
+        "name": "region!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "launcher_release_progress",
+            "name": "region"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
         "name": "id!",
         "type_info": "Int8",
         "origin": {
@@ -15,7 +26,7 @@
         }
       },
       {
-        "ordinal": 1,
+        "ordinal": 2,
         "name": "package_version!",
         "type_info": "Text",
         "origin": {
@@ -26,7 +37,7 @@
         }
       },
       {
-        "ordinal": 2,
+        "ordinal": 3,
         "name": "game_version!",
         "type_info": "Text",
         "origin": {
@@ -37,7 +48,7 @@
         }
       },
       {
-        "ordinal": 3,
+        "ordinal": 4,
         "name": "file_path!",
         "type_info": "Text",
         "origin": {
@@ -48,7 +59,7 @@
         }
       },
       {
-        "ordinal": 4,
+        "ordinal": 5,
         "name": "manifest_md5!",
         "type_info": "Text",
         "origin": {
@@ -59,7 +70,7 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 6,
         "name": "discovered_at!",
         "type_info": "Timestamptz",
         "origin": {
@@ -70,7 +81,7 @@
         }
       },
       {
-        "ordinal": 6,
+        "ordinal": 7,
         "name": "ready_at",
         "type_info": "Timestamptz",
         "origin": {
@@ -81,7 +92,7 @@
         }
       },
       {
-        "ordinal": 7,
+        "ordinal": 8,
         "name": "total_files!",
         "type_info": "Int8",
         "origin": {
@@ -92,7 +103,7 @@
         }
       },
       {
-        "ordinal": 8,
+        "ordinal": 9,
         "name": "archived_files!",
         "type_info": "Int8",
         "origin": {
@@ -103,7 +114,7 @@
         }
       },
       {
-        "ordinal": 9,
+        "ordinal": 10,
         "name": "total_bytes!",
         "type_info": "Int8",
         "origin": {
@@ -114,7 +125,7 @@
         }
       },
       {
-        "ordinal": 10,
+        "ordinal": 11,
         "name": "archived_bytes!",
         "type_info": "Int8",
         "origin": {
@@ -129,7 +140,8 @@
       "Left": [
         "Int8",
         "Bool",
-        "Int8"
+        "Int8",
+        "Text"
       ]
     },
     "nullable": [
@@ -143,8 +155,9 @@
       true,
       true,
       true,
+      true,
       true
     ]
   },
-  "hash": "ee0d9ec744f618243bb030ec328386408f0eeaa41caf6c8a535d2b5c04e42823"
+  "hash": "e34cbad26ec454499d8b92cd9e5110e0158b4c32d3a790c26782e0b555e986c2"
 }

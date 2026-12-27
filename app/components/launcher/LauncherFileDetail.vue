@@ -3,16 +3,16 @@
     :path="change.path"
     :kind="single ? undefined : change.kind"
     :single="single"
-    hash-label="MD5"
+    :hash-label="hashLabel"
     :before="{
       version: formatReleaseLabel(before, duplicates),
       size: change.oldSize,
-      hash: change.oldMd5,
+      hash: change.oldMd5 ?? change.oldCrc64,
     }"
     :after="{
       version: formatReleaseLabel(after, duplicates),
       size: change.newSize,
-      hash: change.newMd5,
+      hash: change.newMd5 ?? change.newCrc64,
     }"
     @close="emit('close')"
   >
@@ -46,5 +46,10 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{ close: [] }>();
 
+const hashLabel = computed(() => {
+  const { oldMd5, newMd5, oldCrc64, newCrc64 } = props.change;
+  if (!oldMd5 && !newMd5) return "CRC64";
+  return oldCrc64 || newCrc64 ? "校验值" : "MD5";
+});
 const single = computed(() => props.before.id === props.after.id);
 </script>

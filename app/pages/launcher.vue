@@ -341,7 +341,8 @@ interface ReleasePair {
 }
 
 const defaultPair = computed(() => {
-  const [latest, previous] = releases.value;
+  const [latest, ...older] = releases.value;
+  const previous = older.find((r) => r.region === latest?.region);
   return latest ? { from: (previous ?? latest).id, to: latest.id } : undefined;
 });
 const queryPair = computed<ReleasePair | undefined>(() => {

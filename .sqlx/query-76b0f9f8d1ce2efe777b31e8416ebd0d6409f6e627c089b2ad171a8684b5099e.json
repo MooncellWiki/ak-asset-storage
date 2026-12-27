@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT region, raw_manifest FROM launcher_releases WHERE id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "region",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "launcher_releases",
+            "name": "region"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "raw_manifest",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "launcher_releases",
+            "name": "raw_manifest"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "76b0f9f8d1ce2efe777b31e8416ebd0d6409f6e627c089b2ad171a8684b5099e"
+}
