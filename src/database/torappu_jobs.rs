@@ -1,10 +1,11 @@
 use super::{Database, db_error};
 use crate::{AppResult, config::Region};
 use chrono::{DateTime, Utc};
+use sqlx::types::Uuid;
 
 #[derive(Debug)]
 pub struct TorappuJob {
-    pub id: sqlx::types::Uuid,
+    pub id: Uuid,
     pub region: Region,
     pub client: String,
     pub res: String,
@@ -44,15 +45,26 @@ impl Database {
         .map_err(db_error)
     }
 
-    pub(crate) async fn acknowledge_torappu_job(&self, job: &TorappuJob) -> AppResult<()> {
-        sqlx::query!(
-            "DELETE FROM torappu_jobs WHERE id = $1 AND retry_at = $2",
+    pub(crate) async fn owns_torappu_job(&self, job: &TorappuJob) -> AppResult<bool> {
+        sqlx::query_scalar!(
+            r#"SELECT EXISTS(
+                SELECT FROM torappu_jobs WHERE id = $1 AND retry_at = $2 AND retry_at > now()
+            ) AS "owned!""#,
             job.id,
             job.lease
         )
-        .execute(self.pool())
+        .fetch_one(self.pool())
         .await
-        .map_err(db_error)?;
+        .map_err(db_error)
+    }
+
+    /// The UUID on an accepted Kubernetes Job identifies the submission even
+    /// after a different worker has claimed its retry.
+    pub(crate) async fn acknowledge_torappu_job(&self, id: Uuid) -> AppResult<()> {
+        sqlx::query!("DELETE FROM torappu_jobs WHERE id = $1", id)
+            .execute(self.pool())
+            .await
+            .map_err(db_error)?;
         Ok(())
     }
 

@@ -135,7 +135,7 @@ kubectl -n ak-dev logs -f job/ak-asset-job-dev
 
 常见情况说明：
 
-- 同名 Job 正在运行时会拒绝重复触发；已结束（成功或失败）的旧 Job 会在下次触发时自动清理替换。
+- 同名 Job 正在运行时会拒绝重复触发。手动或自动任务替换已结束（成功或失败）的 Job 前，会按旧 Job 的 `queue-id` 注解确认对应请求已出队，防止 worker 在提交后中断导致重复解包。若数据库确认失败，会保留旧 Job 并中止本次替换。没有该注解的手动 Job 可直接替换。
 - 超过 `active_deadline_seconds`（默认 6 小时）仍未完成的 Job（包括卡在拉取镜像或 Pending）会被集群自动标记失败，避免永久占用启动槽位。
 - 如果配置的 `service_account_name` 尚未在目标命名空间创建，Job 会留下 `FailedCreate` 事件而无 Pod，且后续触发会提示 `already running`。使用 `kubectl -n ak-dev describe job ak-asset-job-dev` 确认原因后补建对应账号即可。
 

@@ -32,14 +32,18 @@ pub async fn dispatch(
     };
     let region = job.region;
     // Bound the whole API exchange to less than the two-minute claim lease.
-    match timeout(Duration::from_secs(60), kubernetes.submit_queued(&job))
-        .await
-        .map_err(|_| anyhow::anyhow!("Timed out submitting Torappu job {}", job.id))?
+    match timeout(
+        Duration::from_secs(60),
+        kubernetes.submit_queued(database, &job),
+    )
+    .await
+    .map_err(|_| anyhow::anyhow!("Timed out submitting Torappu job {}", job.id))?
     {
-        Ok(name) => {
+        Ok(Some(name)) => {
             info!(?region, queue_id = %job.id, %name, "Kubernetes accepted Torappu job");
-            database.acknowledge_torappu_job(&job).await
+            database.acknowledge_torappu_job(job.id).await
         }
+        Ok(None) => Ok(()),
         Err(AppError::JobAlreadyRunning(name)) => {
             debug!(?region, queue_id = %job.id, %name, "Waiting for active Torappu job");
             database.defer_torappu_job(&job).await

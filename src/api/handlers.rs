@@ -305,6 +305,7 @@ pub async fn launch_container(
 
     let container_name = kubernetes
         .launch_container(
+            &state.database,
             &payload.client_version,
             &payload.res_version,
             previous_version,
