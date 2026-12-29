@@ -80,6 +80,19 @@ impl S3Storage {
         Ok(Self { store })
     }
 
+    /// Read back an Android object when the outcome of its PUT is unknown.
+    pub(crate) async fn read(&self, path: &str) -> AppResult<Bytes> {
+        let object = self
+            .store
+            .get(&object_store::path::Path::from(path))
+            .await
+            .map_err(|err| AppError::ExternalService(err.into()))?;
+        object
+            .bytes()
+            .await
+            .map_err(|err| AppError::ExternalService(err.into()))
+    }
+
     #[instrument(name = "s3.upload", skip(self, data))]
     pub async fn upload(&self, path: &str, data: &[u8]) -> AppResult<()> {
         let object_path = object_store::path::Path::from(path);

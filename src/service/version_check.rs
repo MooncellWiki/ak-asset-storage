@@ -8,7 +8,7 @@ use crate::{
     external::{ak_api::AkApi, notification::NotificationClient},
     service::types::{HotUpdateList, RemoteVersion},
 };
-use tracing::{error, info, instrument};
+use tracing::{info, instrument};
 
 #[derive(Clone)]
 pub struct VersionCheckService {
@@ -21,16 +21,6 @@ pub struct VersionCheckService {
 impl VersionCheckService {
     #[instrument(name = "services.asset_check", skip_all)]
     pub async fn perform_check(&self) -> AppResult<bool> {
-        match self.inner_perform().await {
-            Ok(has_update) => Ok(has_update),
-            Err(err) => {
-                error!("check failed: {err:?}");
-                Err(err)
-            }
-        }
-    }
-
-    async fn inner_perform(&self) -> AppResult<bool> {
         let remote = self.ak_api.get_version().await?;
         info!(
             "remote version {} {}",

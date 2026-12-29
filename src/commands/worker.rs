@@ -8,9 +8,12 @@ use crate::{
     },
     runtime,
     service::{
-        asset_download::AssetDownloadService, asset_mapping_import::AssetMappingImportService,
-        item_demand_import::ItemDemandImportService, launcher_archive::LauncherArchiveService,
-        story_usage::StoryUsageImportService, version_check::VersionCheckService,
+        asset_download::{AndroidArchive, AssetDownloadService},
+        asset_mapping_import::AssetMappingImportService,
+        item_demand_import::ItemDemandImportService,
+        launcher_archive::LauncherArchiveService,
+        story_usage::StoryUsageImportService,
+        version_check::VersionCheckService,
     },
     worker::{
         WatchTiming, gamedata_ready_watcher::GameDataReadyWatcher,
@@ -18,7 +21,7 @@ use crate::{
         sync::SyncWorker,
     },
 };
-use std::{path::PathBuf, time::Duration};
+use std::{path::PathBuf, sync::Arc, time::Duration};
 use tracing::info;
 
 fn launcher_service(
@@ -64,7 +67,7 @@ pub async fn execute(
         None
     };
 
-    let slots = AssetDownloadService::download_slots(concurrent);
+    let archive = Arc::new(AndroidArchive::new(database.clone(), s3, concurrent));
     let mut sync_workers = Vec::new();
     for &region in regions {
         let ak_api = AkApi::for_region(&settings.ak, region)?;
@@ -77,11 +80,9 @@ pub async fn execute(
                 schedule_extraction: kubernetes.is_some(),
             },
             download: AssetDownloadService {
-                database: database.clone(),
+                archive: archive.clone(),
                 ak_api,
                 notification: mailer,
-                storage: s3.clone(),
-                concurrent: slots.clone(),
             },
             poll_interval: Duration::from_secs(poll_interval_seconds),
         });
@@ -125,12 +126,15 @@ pub async fn execute(
             std::future::pending::<()>().await;
         }
     };
+    let mut android = futures::future::join_all(sync_workers.iter().map(SyncWorker::run));
     tokio::select! {
         () = crate::worker::torappu::run(&database, kubernetes.as_ref(), regions) => {}
         () = launcher_loop => {}
-        _ = futures::future::join_all(sync_workers.iter().map(SyncWorker::run)) => {}
+        _ = &mut android => {}
         () = runtime::shutdown_signal() => {
-            info!("Shutdown signal received, stopping worker...");
+            info!("Shutdown signal received, finishing active Android bundles...");
+            archive.shutdown.cancel();
+            android.await;
         }
     }
 

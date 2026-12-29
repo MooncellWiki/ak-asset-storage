@@ -8,60 +8,96 @@ use crate::{
     service::types::{ABInfo, ABMeta, HotUpdateList},
 };
 use anyhow::Context;
-use futures::{StreamExt, TryStreamExt, stream};
-use sha256::digest;
+use futures::{StreamExt, stream};
+use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     io::{Cursor, Read},
     sync::Arc,
 };
-use tokio::sync::Semaphore;
-use tracing::{debug, error, info, instrument, warn};
+use tokio::sync::{Mutex, Semaphore};
+use tokio_util::sync::CancellationToken;
+use tracing::{debug, info, instrument, warn};
 use zip::ZipArchive;
 
-#[derive(Clone)]
-pub struct AssetDownloadService {
-    pub database: Database,
-    pub ak_api: AkApi,
-    pub notification: NotificationClient,
-    pub storage: S3Storage,
-    pub concurrent: Arc<Semaphore>,
+/// One archive per worker process. All Android regions share the same
+/// download budget and write to the same content-addressed object keys.
+pub struct AndroidArchive {
+    database: Database,
+    storage: S3Storage,
+    slots: Semaphore,
+    uploads: [Mutex<()>; 256],
+    pub(crate) shutdown: CancellationToken,
 }
 
-impl AssetDownloadService {
-    /// The old per-worker stream treated --concurrent 0 as unlimited.
-    /// Keep that contract while sharing one limit among Android regions.
+impl AndroidArchive {
     #[must_use]
-    pub fn download_slots(concurrent: usize) -> Arc<Semaphore> {
+    pub fn new(database: Database, storage: S3Storage, concurrent: usize) -> Self {
         let limit = match concurrent {
             0 => Semaphore::MAX_PERMITS,
             n => n.min(Semaphore::MAX_PERMITS),
         };
-        Arc::new(Semaphore::new(limit))
+        Self {
+            database,
+            storage,
+            slots: Semaphore::new(limit),
+            uploads: std::array::from_fn(|_| Mutex::new(())),
+            shutdown: CancellationToken::new(),
+        }
     }
 
+    async fn ensure_file(&self, info: &ABInfo, bytes: &[u8]) -> AppResult<i32> {
+        let digest = {
+            let content = bundle_content(bytes)?;
+            info.verify_content(&content)
+                .map_err(AppError::ExternalService)?;
+            Sha256::digest(content)
+        };
+        let sha = hex::encode(digest);
+
+        // Same content can have different ZIP sizes. Serialize the lookup,
+        // PUT and publication by digest, without holding a DB connection
+        // across the PUT. Unrelated hashes sharing a stripe only wait.
+        let _guard = self.uploads[usize::from(digest[0])].lock().await;
+        if let Some(id) = self.database.file_id_by_hash(&sha).await? {
+            return Ok(id);
+        }
+
+        let path = format!("/{}/{}/{}", &sha[..2], &sha[2..4], &sha[4..]);
+        let upload_size = i32::try_from(bytes.len()).context("ZIP too large to archive")?;
+        let size = if let Err(error) = self.storage.upload(&path, bytes).await {
+            // The object may have been stored even if the response was lost.
+            // A matching key or Content-Length alone cannot prove that.
+            warn!(%sha, ?error, "Checking Android object after failed PUT");
+            let Ok(stored) = self.storage.read(&path).await else {
+                return Err(error);
+            };
+            if Sha256::digest(bundle_content(&stored)?) != digest {
+                return Err(error);
+            }
+            i32::try_from(stored.len()).context("Stored ZIP too large to archive")?
+        } else {
+            upload_size
+        };
+        self.database
+            .insert_file(&sha, size)
+            .await
+            .with_context(|| format!("Failed to publish Android file {sha} ({size} bytes)"))
+            .map_err(AppError::ExternalService)
+    }
+}
+
+pub struct AssetDownloadService {
+    pub archive: Arc<AndroidArchive>,
+    pub ak_api: AkApi,
+    pub notification: NotificationClient,
+}
+
+impl AssetDownloadService {
     #[instrument(name = "service.asset_download", skip(self))]
     pub async fn perform_download(&self) -> AppResult<bool> {
-        match self.sync_oldest_version().await {
-            Ok(has_more) => Ok(has_more),
-            Err(err) => {
-                error!("download failed: {err:?}");
-                Err(err)
-            }
-        }
-    }
-
-    pub async fn manual_download(&self, version_id: Option<i32>) -> AppResult<()> {
-        if let Some(id) = version_id {
-            self.sync_specific_version(id).await
-        } else {
-            self.sync_oldest_version().await?;
-            Ok(())
-        }
-    }
-
-    async fn sync_oldest_version(&self) -> AppResult<bool> {
         let version = self
+            .archive
             .database
             .get_oldest_unready_version(self.ak_api.region())
             .await?;
@@ -70,22 +106,8 @@ impl AssetDownloadService {
             self.sync_version(&version).await?;
             return Ok(true);
         }
-        info!("no pending version to sync");
+        debug!("no pending version to sync");
         Ok(false)
-    }
-
-    async fn sync_specific_version(&self, version_id: i32) -> AppResult<()> {
-        let version = self
-            .database
-            .get_version_by_id(version_id)
-            .await?
-            .ok_or_else(|| anyhow::anyhow!("Version not found: {version_id}"))?;
-
-        info!(
-            "start sync specific version {}-{}",
-            version.res, version.client
-        );
-        self.sync_version(&version).await
     }
 
     async fn sync_version(&self, version: &VersionRow) -> AppResult<()> {
@@ -112,32 +134,43 @@ impl AssetDownloadService {
         }
         let baseline = self.load_download_baseline(&version.res).await?;
 
-        // Acquire before spawning work, so the number of in-flight bundles
-        // is bounded across all regions, even for a full initial archive.
-        stream::iter(hot_update_list.ab_infos())
-            .then(|info| async move {
-                let permit = self
-                    .concurrent
-                    .acquire()
-                    .await
-                    .context("download pool closed")?;
-                Ok((info, permit))
-            })
-            .try_for_each_concurrent(None, |(info, permit)| {
+        // Stop admitting bundles on the first failure or shutdown. Dropping
+        // the in-flight futures could release a lock while its PUT is pending.
+        let stop = self.archive.shutdown.child_token();
+        let downloads = stream::iter(hot_update_list.ab_infos())
+            .then(|info| async move { (info, self.archive.slots.acquire().await) })
+            .take_until(stop.cancelled())
+            .map(|(info, permit)| {
                 let reusable_file_id = baseline
                     .get(&info.name)
                     .and_then(Option::as_ref)
                     .filter(|(previous, _)| info.matches_archived_content(previous))
                     .map(|(_, file_id)| *file_id);
                 async move {
-                    let _permit = permit;
+                    let _permit = permit.context("download pool closed")?;
                     self.skip_or_download(info, version_id, &version.res, reusable_file_id)
                         .await
                 }
             })
-            .await?;
+            // The shared semaphore bounds the stream before this point.
+            .buffer_unordered(usize::MAX);
+        tokio::pin!(downloads);
+        let mut first_error = None;
+        while let Some(result) = downloads.next().await {
+            if let Err(err) = result {
+                stop.cancel();
+                first_error.get_or_insert(err);
+            }
+        }
+        if let Some(err) = first_error {
+            return Err(err);
+        }
+        if stop.is_cancelled() {
+            // The next worker resumes this version from its saved bundles.
+            return Ok(());
+        }
 
-        self.database.mark_version_ready(version_id).await?;
+        self.archive.database.mark_version_ready(version_id).await?;
         info!("sync version {} finished", version.res);
 
         self.notification
@@ -151,6 +184,7 @@ impl AssetDownloadService {
         res: &str,
     ) -> AppResult<HashMap<String, Option<(ABInfo, i32)>>> {
         let Some((baseline_id, raw_list)) = self
+            .archive
             .database
             .get_download_baseline(self.ak_api.region(), res)
             .await?
@@ -175,6 +209,7 @@ impl AssetDownloadService {
         }
         let mut baseline = HashMap::new();
         for bundle in self
+            .archive
             .database
             .query_bundles_by_version_id(baseline_id)
             .await?
@@ -197,6 +232,7 @@ impl AssetDownloadService {
         reusable_file_id: Option<i32>,
     ) -> AppResult<()> {
         if self
+            .archive
             .database
             .get_bundle_by_version_and_path(version_id, &info.name)
             .await?
@@ -219,69 +255,79 @@ impl AssetDownloadService {
             file_id,
         };
 
-        self.database.create_bundle(bundle).await?;
+        self.archive.database.create_bundle(bundle).await?;
         info!("{} sync finished", info.name);
         Ok(())
     }
 
-    /// The bundle content a `.dat` archive holds: its entries' bytes, ordered
-    /// by entry name. Files are identified by the SHA-256 of this content.
-    fn bundle_content(bytes: &[u8]) -> AppResult<Vec<u8>> {
-        let mut zip =
-            ZipArchive::new(Cursor::new(bytes)).context("Failed to create zip archive")?;
-        let mut buffer = Vec::new();
-        let mut entries = zip
-            .file_names()
-            .enumerate()
-            .map(|(index, name)| name.map(|name| (name.into_owned(), index)))
-            .collect::<zip::result::ZipResult<Vec<_>>>()
-            .context("Failed to read zip file names")?;
-        entries.sort_by(|(left, _), (right, _)| left.cmp(right));
-
-        // Keep sorting decoded names, but read by index because zip 9 looks up
-        // names using their raw bytes, which may not be UTF-8.
-        for (_, index) in entries {
-            let mut file = zip.by_index(index).context("Failed to read zip file")?;
-            file.read_to_end(&mut buffer)
-                .context("Failed to push zip file content to buffer")?;
-        }
-
-        Ok(buffer)
-    }
-
+    #[instrument(skip(self, info), fields(region = self.ak_api.region().code(), bundle = info.name))]
     async fn sync_file(&self, res_version: &str, info: &ABInfo) -> AppResult<i32> {
-        let path = info.url();
-        let bytes = self.ak_api.download_file(res_version, &path).await?;
-        let content = Self::bundle_content(&bytes)?;
-        info.verify_content(&content)
-            .map_err(AppError::ExternalService)?;
-        let sha = digest(&content);
-
-        let size = i32::try_from(bytes.len()).context("Failed to convert file size to i32")?;
-        let Some(upload) = self.database.reserve_file(&sha, size).await? else {
-            debug!("file {} already exists, skip", path);
-            return self.database.file_id_by_hash(&sha).await;
-        };
-        let storage_path = format!("/{}/{}/{}", &sha[..2], &sha[2..4], &sha[4..]);
-        self.storage.upload(&storage_path, &bytes).await?;
-        upload.complete().await
+        let bytes = self.ak_api.download_file(res_version, &info.url()).await?;
+        self.archive.ensure_file(info, &bytes).await
     }
+}
+
+/// The bundle content a `.dat` archive holds: its entries' bytes, ordered
+/// by entry name. Files are identified by the SHA-256 of this content.
+fn bundle_content(bytes: &[u8]) -> AppResult<Vec<u8>> {
+    let mut zip = ZipArchive::new(Cursor::new(bytes)).context("Failed to create zip archive")?;
+    let mut buffer = Vec::new();
+    let mut entries = zip
+        .file_names()
+        .enumerate()
+        .map(|(index, name)| name.map(|name| (name.into_owned(), index)))
+        .collect::<zip::result::ZipResult<Vec<_>>>()
+        .context("Failed to read zip file names")?;
+    entries.sort_by(|(left, _), (right, _)| left.cmp(right));
+
+    // Keep sorting decoded names, but read by index because zip 9 looks up
+    // names using their raw bytes, which may not be UTF-8.
+    for (_, index) in entries {
+        let mut file = zip.by_index(index).context("Failed to read zip file")?;
+        file.read_to_end(&mut buffer)
+            .context("Failed to push zip file content to buffer")?;
+    }
+
+    Ok(buffer)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::AssetDownloadService;
-    use crate::service::types::HotUpdateList;
+    use super::{AndroidArchive, AssetDownloadService, bundle_content};
+    use crate::{
+        config::{AppSettings, Region, S3Config},
+        database::{
+            Database,
+            row::{AssetMappingStatus, VersionRow},
+        },
+        external::{ak_api::AkApi, notification::NotificationClient, s3::S3Storage},
+        service::types::{ABInfo, HotUpdateList},
+    };
+    use axum::{
+        Router,
+        body::Bytes,
+        http::{StatusCode, header},
+        routing::put,
+    };
     use sha256::digest;
+    use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
     use std::{
         fs,
         io::{Cursor, Write},
         path::Path,
+        sync::Arc,
+        time::Duration,
     };
+    use tokio::{
+        net::TcpListener,
+        sync::{Mutex, mpsc},
+        time::timeout,
+    };
+    use tokio_util::sync::CancellationToken;
     use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
 
     fn content_hash(bytes: &[u8]) -> String {
-        digest(AssetDownloadService::bundle_content(bytes).expect("read bundle"))
+        digest(bundle_content(bytes).expect("read bundle"))
     }
 
     fn archive(entries: &[(&str, &[u8])], compression: CompressionMethod) -> Vec<u8> {
@@ -292,6 +338,230 @@ mod tests {
             writer.write_all(contents).expect("write ZIP entry");
         }
         writer.finish().expect("finish ZIP archive").into_inner()
+    }
+
+    async fn serve(router: Router) -> String {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        endpoint
+    }
+
+    async fn mock_storage(router: Router) -> S3Storage {
+        S3Storage::new(&S3Config {
+            endpoint: serve(router).await,
+            bucket_name: "test".into(),
+            access_key_id: "test".into(),
+            secret_access_key: "test".into(),
+            with_virtual_hosted_style_request: false,
+        })
+        .unwrap()
+    }
+
+    fn encodings() -> (ABInfo, Vec<u8>, Vec<u8>) {
+        let list = HotUpdateList::new(include_str!(
+            "../../e2e/fixtures/upstream/26-05-27-13-32-37_d44f28/hot_update_list.json"
+        ))
+        .unwrap();
+        let info = list
+            .ab_infos()
+            .iter()
+            .find(|info| info.url() == "arts_avg_shader_profile.dat")
+            .unwrap()
+            .clone();
+        let bytes = include_bytes!(
+            "../../e2e/fixtures/upstream/26-05-27-13-32-37_d44f28/arts_avg_shader_profile.dat"
+        )
+        .to_vec();
+        let stored = archive(
+            &[(&info.name, &bundle_content(&bytes).unwrap())],
+            CompressionMethod::Stored,
+        );
+        assert_ne!(bytes.len(), stored.len());
+        (info, bytes, stored)
+    }
+
+    #[sqlx::test]
+    async fn concurrent_encodings_share_one_put_and_leave_the_only_connection_free(
+        options: PgPoolOptions,
+        connect: PgConnectOptions,
+    ) {
+        let pool = options
+            .max_connections(1)
+            .connect_with(connect)
+            .await
+            .unwrap();
+        let database = Database::from_test_pool(pool);
+        let (sent, mut puts) = mpsc::unbounded_channel();
+        let release = CancellationToken::new();
+        let gate = release.clone();
+        let storage = mock_storage(Router::new().fallback(put(move |body: Bytes| {
+            sent.send(body).unwrap();
+            let gate = gate.clone();
+            async move {
+                gate.cancelled().await;
+                [(header::ETAG, "test")]
+            }
+        })))
+        .await;
+        let archive = AndroidArchive::new(database.clone(), storage, 2);
+        let (info, zip, other) = encodings();
+        let hash = content_hash(&zip);
+        let check = async {
+            let body = puts.recv().await.unwrap();
+            assert_eq!(content_hash(&body), hash);
+            // A lookup through this same pool must complete before S3 responds.
+            assert_eq!(database.file_id_by_hash(&hash).await.unwrap(), None);
+            release.cancel();
+            body
+        };
+        let (first, second, body) = timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                archive.ensure_file(&info, &zip),
+                archive.ensure_file(&info, &other),
+                check
+            )
+        })
+        .await
+        .expect("a pending PUT blocked PostgreSQL");
+        let id = first.unwrap();
+        assert_eq!(second.unwrap(), id);
+        assert!(puts.try_recv().is_err(), "duplicate PUT");
+        let size = sqlx::query_scalar!("SELECT size FROM files WHERE id = $1", id)
+            .fetch_one(database.pool())
+            .await
+            .unwrap();
+        assert_eq!(usize::try_from(size).unwrap(), body.len());
+    }
+
+    #[sqlx::test]
+    async fn retry_after_upload_succeeded_but_publication_failed(pool: sqlx::PgPool) {
+        let database = Database::from_test_pool(pool);
+        let disconnected = PgPoolOptions::new()
+            .connect_with((*database.pool().connect_options()).clone())
+            .await
+            .unwrap();
+        let offline = Database::from_test_pool(disconnected.clone());
+        let storage = mock_storage(Router::new().fallback(put(move || {
+            let disconnected = disconnected.clone();
+            async move {
+                // The worker loses its pool after the lookup, before the INSERT.
+                disconnected.close().await;
+                [(header::ETAG, "test")]
+            }
+        })))
+        .await;
+        let (info, zip, other) = encodings();
+        let hash = content_hash(&zip);
+        let interrupted = AndroidArchive::new(offline, storage.clone(), 1);
+        timeout(Duration::from_secs(5), interrupted.ensure_file(&info, &zip))
+            .await
+            .expect("the upload held a connection while the pool was closing")
+            .expect_err("publishing to a closed pool must fail");
+        assert_eq!(database.file_id_by_hash(&hash).await.unwrap(), None);
+        let resumed = AndroidArchive::new(database.clone(), storage, 1);
+        let id = resumed.ensure_file(&info, &other).await.unwrap();
+        let actual = sqlx::query_scalar!("SELECT size FROM files WHERE id = $1", id)
+            .fetch_one(database.pool())
+            .await
+            .unwrap();
+        assert_eq!(usize::try_from(actual).unwrap(), other.len());
+    }
+
+    #[sqlx::test]
+    async fn shutdown_drains_the_current_put_and_leaves_the_version_pending(pool: sqlx::PgPool) {
+        let database = Database::from_test_pool(pool);
+        let id = database
+            .create_version(VersionRow {
+                id: None,
+                region: Region::Cn,
+                res: "26-05-27-13-32-37_d44f28".into(),
+                client: "2.7.41".into(),
+                is_ready: false,
+                asset_mapping_status: AssetMappingStatus::Pending,
+                hot_update_list: include_str!(
+                    "../../e2e/fixtures/upstream/26-05-27-13-32-37_d44f28/hot_update_list.json"
+                )
+                .into(),
+            })
+            .await
+            .unwrap();
+        let mut settings: AppSettings = toml::from_str(include_str!("../../example.toml")).unwrap();
+        settings.ak.cn.asset_url = serve(
+            Router::new()
+                .fallback_service(tower_http::services::ServeDir::new("e2e/fixtures/upstream")),
+        )
+        .await;
+        let stop = CancellationToken::new();
+        let signal = stop.clone();
+        let storage = mock_storage(Router::new().fallback(put(move || {
+            signal.cancel();
+            async { [(header::ETAG, "test")] }
+        })))
+        .await;
+        let mut archive = AndroidArchive::new(database.clone(), storage, 1);
+        archive.shutdown = stop;
+        let download = AssetDownloadService {
+            archive: archive.into(),
+            ak_api: AkApi::for_region(&settings.ak, Region::Cn).unwrap(),
+            notification: NotificationClient::Empty,
+        };
+        download.perform_download().await.unwrap();
+        assert_eq!(
+            database
+                .query_bundles_by_version_id(id)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(
+            !database
+                .get_version_by_id(id)
+                .await
+                .unwrap()
+                .unwrap()
+                .is_ready
+        );
+    }
+
+    #[sqlx::test]
+    async fn failed_put_can_only_publish_verified_readback(pool: sqlx::PgPool) {
+        let database = Database::from_test_pool(pool);
+        let (info, zip, other) = encodings();
+        let hash = content_hash(&zip);
+        let wrong = archive(&[("wrong", b"other")], CompressionMethod::Stored);
+        let size = other.len();
+        let responses = Arc::new(Mutex::new([None, Some(wrong), Some(other)].into_iter()));
+        let storage = mock_storage(Router::new().fallback(
+            // Missing ETag makes the PUT response unusable.
+            put(|| async { StatusCode::OK }).get(move || {
+                let responses = responses.clone();
+                async move {
+                    let body = responses.lock().await.next().unwrap();
+                    let headers = [
+                        (header::ETAG, "test"),
+                        (header::LAST_MODIFIED, "Fri, 01 May 2026 00:00:00 GMT"),
+                    ];
+                    body.map(|bytes| (headers, bytes))
+                        .ok_or(StatusCode::NOT_FOUND)
+                }
+            }),
+        ))
+        .await;
+        let archive = AndroidArchive::new(database.clone(), storage, 1);
+        // Neither a missing object nor the wrong content confirms the PUT.
+        for _ in 0..2 {
+            assert!(archive.ensure_file(&info, &zip).await.is_err());
+            assert_eq!(database.file_id_by_hash(&hash).await.unwrap(), None);
+        }
+        let id = archive.ensure_file(&info, &zip).await.unwrap();
+        let actual = sqlx::query_scalar!("SELECT size FROM files WHERE id = $1", id)
+            .fetch_one(database.pool())
+            .await
+            .unwrap();
+        assert_eq!(usize::try_from(actual).unwrap(), size);
     }
 
     #[test]
@@ -342,7 +612,7 @@ mod tests {
         let mut contents = Vec::new();
         for info in list.ab_infos() {
             let bytes = fs::read(dir.join(info.url())).expect("read fixture");
-            let content = AssetDownloadService::bundle_content(&bytes).expect("read bundle");
+            let content = bundle_content(&bytes).expect("read bundle");
             info.verify_content(&content)
                 .expect("fixture matches its MD5");
             contents.push(content);

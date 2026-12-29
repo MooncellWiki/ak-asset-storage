@@ -237,8 +237,6 @@ impl TestEnv {
             .arg(&self.config_path)
             .arg("--csv-path")
             .arg(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("e2e/fixtures/versions.csv"))
-            .arg("--concurrent")
-            .arg("1")
             .stdout(Stdio::inherit())
             .stderr(Stdio::inherit())
             .status()

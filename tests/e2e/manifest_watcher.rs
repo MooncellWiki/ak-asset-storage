@@ -26,7 +26,7 @@ async fn manifest_watcher_imports_new_manifest_file() {
     )
     .await;
 
-    // Wait for bundles to be downloaded (seed logic)
+    // The archive and manifest watcher finish independently.
     let ready_result = support::wait_for_ready_version(&database, Duration::from_mins(1)).await;
     worker.kill().await.unwrap();
 
