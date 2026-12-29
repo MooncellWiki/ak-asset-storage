@@ -185,8 +185,8 @@ struct SearchFilesParams {
     /// Case-sensitive literal substring of the relative asset path.
     q: String,
     /// Only return paths starting with this literal relative prefix, e.g.
-    /// `raw/` or `gamedata/<res_version>/`. `gamedata/latest/` resolves to
-    /// the version the latest alias points at.
+    /// `raw/`, `gamedata/latest/` (CN) or `gamedata/JP/latest/`. Each region's
+    /// latest alias resolves to its own version.
     path_prefix: Option<String>,
     /// Maximum entries returned (1-200, default 100). No pagination.
     limit: Option<u32>,
@@ -435,8 +435,7 @@ fn percent_encode_segment(out: &mut String, segment: &str) {
 }
 
 /// A `path_prefix` for `search_files`: relative, without `.`/`..` segments.
-/// A leading `gamedata/latest` is replaced by the version the alias links
-/// to, because the index skips the alias itself.
+/// The index skips latest aliases, so resolve the one for this region.
 fn resolve_search_prefix(torappu: &TorappuClient, prefix: &str) -> Result<String, ErrorData> {
     ensure_no_nul("path_prefix", prefix)?;
     torappu
@@ -447,8 +446,8 @@ fn resolve_search_prefix(torappu: &TorappuClient, prefix: &str) -> Result<String
                  without . or .. segments",
             ),
             SearchPrefixError::LatestUnlinked => bad_request(
-                "gamedata/latest does not link to a version; use gamedata/<res_version>/ \
-                 with a res_version from list_versions",
+                "the requested gamedata latest alias does not link to a version; \
+                 use a specific version directory in the same region",
             ),
         })
 }

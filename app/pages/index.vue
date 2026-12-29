@@ -171,7 +171,7 @@ import type { Version } from "~/common/versions";
 const PAGE_SIZE = 50;
 
 const { versions, state, latest, previous, reload } = useVersions();
-const gamedataDirs = useGamedataDirs();
+const { versions: gamedataDirs } = useGamedataDirs();
 const gamedata = computed(() => new Set(gamedataDirs.value));
 
 const keyword = ref("");

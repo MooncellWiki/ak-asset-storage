@@ -1,4 +1,4 @@
-//! Per-version status of extracted gamedata and the `gamedata/latest` alias.
+//! Per-version status of extracted gamedata and each region's `latest` alias.
 //!
 //! torappu decodes a version's gamedata into
 //! `<asset_base>/gamedata/<res_version>/` and writes `.gamedata-ready.json`
@@ -8,7 +8,12 @@
 //! extracting *before* writing the marker, so it can name an unfinished
 //! version.
 
-use crate::{external::torappu::TorappuClient, service::story_usage::marker::MARKER_FILE_NAME};
+use crate::{
+    config::Region,
+    external::{secure_fs::SecureDir, torappu::TorappuClient},
+    service::story_usage::marker::MARKER_FILE_NAME,
+};
+use clap::ValueEnum;
 use serde::Serialize;
 use std::path::{Component, Path, PathBuf};
 
@@ -37,6 +42,22 @@ pub(crate) fn is_version_name(name: &str) -> bool {
         && name != LATEST_ALIAS
 }
 
+/// Split only the floating alias at a CN or regional gamedata root.
+/// Keep the suffix verbatim: a trailing slash matters to the search index.
+pub(super) fn split_latest_alias(path: &str) -> Option<(&str, &str)> {
+    let (dir, rest) = path.split_once("/latest")?;
+    if !rest.is_empty() && !rest.starts_with('/') {
+        return None;
+    }
+    if dir != "gamedata" {
+        let code = dir.strip_prefix("gamedata/")?;
+        if Region::from_str(code, false).ok()? == Region::Cn {
+            return None;
+        }
+    }
+    Some((dir, rest))
+}
+
 impl TorappuClient {
     fn gamedata_root(&self) -> PathBuf {
         self.asset_base_path.join("gamedata")
@@ -62,7 +83,13 @@ impl TorappuClient {
     /// to a sibling version directory (torappu writes `./<res_version>`).
     #[must_use]
     pub fn gamedata_latest_target(&self) -> Option<String> {
-        let target = std::fs::read_link(self.gamedata_root().join(LATEST_ALIAS)).ok()?;
+        self.latest_target("gamedata")
+    }
+
+    fn latest_target(&self, dir: &str) -> Option<String> {
+        let target = SecureDir::new(&self.asset_base_path)
+            .read_link(&Path::new(dir).join(LATEST_ALIAS))
+            .ok()?;
         let sibling = target
             .parent()
             .is_none_or(|parent| parent.as_os_str().is_empty() || parent == Path::new("."));
@@ -70,9 +97,7 @@ impl TorappuClient {
         (sibling && is_version_name(name)).then(|| name.to_string())
     }
 
-    /// A search prefix: relative, without `.`/`..` segments. A leading
-    /// `gamedata/latest` is replaced by the version the alias links to,
-    /// because the search index skips the alias itself.
+    /// Resolve the region's latest alias since the index skips symlinks.
     pub fn resolve_search_prefix(&self, prefix: &str) -> Result<String, SearchPrefixError> {
         let plain = Path::new(prefix)
             .components()
@@ -80,17 +105,13 @@ impl TorappuClient {
         if !plain {
             return Err(SearchPrefixError::NotRelative);
         }
-        let alias = format!("gamedata/{LATEST_ALIAS}");
-        let Some(rest) = prefix
-            .strip_prefix(&alias)
-            .filter(|rest| rest.is_empty() || rest.starts_with('/'))
-        else {
+        let Some((dir, rest)) = split_latest_alias(prefix) else {
             return Ok(prefix.to_string());
         };
         let target = self
-            .gamedata_latest_target()
+            .latest_target(dir)
             .ok_or(SearchPrefixError::LatestUnlinked)?;
-        Ok(format!("gamedata/{target}{rest}"))
+        Ok(format!("{dir}/{target}{rest}"))
     }
 }
 
@@ -99,7 +120,7 @@ impl TorappuClient {
 pub enum SearchPrefixError {
     /// Absolute, or contains `.`/`..` segments.
     NotRelative,
-    /// `gamedata/latest` was asked for but does not link to a version.
+    /// The requested region's latest alias does not link to a version.
     LatestUnlinked,
 }
 
@@ -163,6 +184,35 @@ mod tests {
                 GamedataStatus::Missing,
                 "{invalid:?}"
             );
+        }
+    }
+
+    #[test]
+    fn search_resolves_latest_within_the_selected_region() {
+        let fixture = Fixture::new();
+        for region in ["TW", "JP", "KR", "EN"] {
+            let dir = format!("gamedata/{region}");
+            fixture.write(&format!("{dir}/v2/excel/test.json"), b"{}");
+            std::os::unix::fs::symlink(
+                "./v2",
+                fixture.client.asset_base_path.join(&dir).join("latest"),
+            )
+            .unwrap();
+            for suffix in ["", "/", "/excel"] {
+                assert_eq!(
+                    fixture
+                        .client
+                        .resolve_search_prefix(&format!("{dir}/latest{suffix}")),
+                    Ok(format!("{dir}/v2{suffix}"))
+                );
+            }
+        }
+        for path in [
+            "gamedata/JP/latest_backup/",
+            "gamedata/v1/latest/",
+            "raw/JP/latest/",
+        ] {
+            assert_eq!(fixture.client.resolve_search_prefix(path).unwrap(), path);
         }
     }
 

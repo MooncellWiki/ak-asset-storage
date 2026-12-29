@@ -2,6 +2,7 @@ use crate::{
     AppError, AppResult,
     config::PlocateConfig,
     external::{
+        gamedata::split_latest_alias,
         secure_fs::SecureDir,
         types::{AssetEntry, AssetSearchResults},
     },
@@ -276,11 +277,11 @@ fn read_matches(
         let Ok(relative) = path.strip_prefix(asset_root) else {
             continue;
         };
-        if relative.starts_with("gamedata/latest")
-            || !relative.to_str().is_some_and(|path| {
-                path.contains(query) && prefix.is_none_or(|prefix| path.starts_with(prefix))
-            })
-        {
+        if !relative.to_str().is_some_and(|path| {
+            split_latest_alias(path).is_none()
+                && path.contains(query)
+                && prefix.is_none_or(|prefix| path.starts_with(prefix))
+        }) {
             continue;
         }
         let entry = assets
@@ -443,12 +444,14 @@ mod tests {
         fixture.write("raw/set/deeper/other.png");
         fixture.write("raw/unrelated.png");
         fixture.write("gamedata/latest/set.json");
+        fixture.write("gamedata/JP/latest/set.json");
         // Simulate index entries that have disappeared, live only under latest,
         // or match "set" only in the absolute /assets prefix.
         let candidates = [
             fixture.dir.join("outside-set.json"),
             fixture.index.asset_root.join("raw/unrelated.png"),
             fixture.index.asset_root.join("gamedata/latest/set.json"),
+            fixture.index.asset_root.join("gamedata/JP/latest/set.json"),
             fixture.index.asset_root.join("raw/set/deleted.png"),
             fixture.index.asset_root.join("raw/set/deep/valid.png"),
             fixture.index.asset_root.join("raw/set/deeper/other.png"),

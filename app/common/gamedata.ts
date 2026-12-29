@@ -1,26 +1,45 @@
-import { shallowRef } from "vue";
+import { computed, shallowReactive, watch } from "vue";
+import { gamedataVersions, regionDir, REGIONS } from "./assetPath";
 import { client } from "./client";
+import type { Region } from "./assetPath";
+import type { Ref } from "vue";
 
-/** Extracted gamedata version directories, newest first (without `latest`). */
-const dirs = shallowRef<string[]>([]);
-let request: Promise<void> | undefined;
+const dirs = shallowReactive(new Map<Region, string[]>());
+const pending = new Set<Region>();
 
-async function fetchDirs() {
+async function loadDirs(region: Region) {
+  if (dirs.has(region) || pending.has(region)) return;
+  pending.add(region);
   try {
     const { data } = await client.GET("/api/v1/files/{path}", {
-      params: { path: { path: "gamedata" } },
+      params: { path: { path: regionDir(region) } },
     });
-    dirs.value = (data?.children ?? [])
-      .filter((c) => c.is_dir && c.name !== "latest")
-      .map((c) => c.name)
-      .sort()
-      .reverse();
+    if (data)
+      dirs.set(
+        region,
+        data.children.filter((c) => c.is_dir).map((c) => c.name),
+      );
   } catch {
-    request = undefined;
+    // Direct links still work. Retry the listing on the next visit.
+  } finally {
+    pending.delete(region);
   }
 }
 
-export function useGamedataDirs() {
-  request ??= fetchDirs();
-  return dirs;
+export function useGamedataDirs(region?: Ref<Region>) {
+  void loadDirs("CN");
+  if (region) watch(region, loadDirs, { immediate: true });
+
+  const regions = computed(() =>
+    REGIONS.filter(
+      (r) =>
+        r.value === "CN" ||
+        r.value === region?.value ||
+        dirs.get("CN")?.includes(r.value),
+    ),
+  );
+  const versions = computed(() =>
+    gamedataVersions(dirs.get(region?.value ?? "CN") ?? []),
+  );
+  return { regions, versions };
 }
