@@ -1,4 +1,6 @@
-use crate::{service::asset_mapping_import::AssetMappingImportService, worker::WatchTiming};
+use crate::{
+    config::Region, service::asset_mapping_import::AssetMappingImportService, worker::WatchTiming,
+};
 use std::{
     collections::{HashMap, HashSet},
     fs,
@@ -177,7 +179,7 @@ fn spawn_import_loop(
                             "importing manifest for {res_version} with fingerprint {:?}",
                             pending_import.fingerprint
                         );
-                        match service.import_by_res_version(&res_version, pending_import.is_new).await {
+                        match service.import_by_res_version(Region::Cn, &res_version, pending_import.is_new).await {
                             Ok(()) => debug!("imported asset mapping for {res_version}"),
                             Err(err) => error!("failed to import asset mapping for {res_version}: {err:?}"),
                         }

@@ -1,6 +1,6 @@
 use crate::{
     AppResult,
-    config::AppSettings,
+    config::{AppSettings, Region},
     database::Database,
     external::{
         ak_api::AkApi, github::GithubClient, kubernetes::KubernetesClient,
@@ -21,22 +21,32 @@ use crate::{
 use std::{path::PathBuf, time::Duration};
 use tracing::info;
 
+fn launcher_service(
+    settings: &AppSettings,
+    database: &Database,
+    storage: &S3Storage,
+) -> AppResult<Option<(LauncherArchiveService, Duration)>> {
+    let Some(config) = &settings.launcher else {
+        return Ok(None);
+    };
+    let service = LauncherArchiveService::new(config, database.clone(), storage.clone())?;
+    Ok(Some((
+        service,
+        Duration::from_secs(config.poll_interval_seconds),
+    )))
+}
+
 pub async fn execute(
     settings: &AppSettings,
+    regions: &[Region],
     concurrent: usize,
     poll_interval_seconds: u64,
     watch_timing: WatchTiming,
 ) -> AppResult<()> {
-    info!("Starting worker...");
+    info!(android_regions = ?regions, "Starting worker...");
     let database = Database::connect(&settings.database).await?;
-    let ak_api = AkApi::new(&settings.ak)?;
-    let notification = NotificationClient::new(&settings.mailer)?;
     let s3 = S3Storage::new(&settings.s3)?;
-    let launcher = settings
-        .launcher
-        .as_ref()
-        .map(|config| LauncherArchiveService::new(config, database.clone(), s3.clone()))
-        .transpose()?;
+    let launcher = launcher_service(settings, &database, &s3)?;
 
     let kubernetes = if let Some(kubernetes_config) = &settings.torappu.kubernetes {
         info!("Kubernetes configuration found, creating Job launcher");
@@ -54,22 +64,28 @@ pub async fn execute(
         None
     };
 
-    let sync_worker = SyncWorker::new(
-        VersionCheckService {
-            database: database.clone(),
-            ak_api: ak_api.clone(),
-            notification: notification.clone(),
-            kubernetes,
-        },
-        AssetDownloadService {
-            database: database.clone(),
-            ak_api,
-            notification,
-            storage: s3,
-            concurrent,
-        },
-        Duration::from_secs(poll_interval_seconds),
-    );
+    let slots = AssetDownloadService::download_slots(concurrent);
+    let mut sync_workers = Vec::new();
+    for &region in regions {
+        let ak_api = AkApi::for_region(&settings.ak, region)?;
+        let mailer = NotificationClient::for_region(settings.mailer.as_ref(), region)?;
+        sync_workers.push(SyncWorker {
+            version_check: VersionCheckService {
+                database: database.clone(),
+                ak_api: ak_api.clone(),
+                notification: mailer.clone(),
+                schedule_extraction: kubernetes.is_some(),
+            },
+            download: AssetDownloadService {
+                database: database.clone(),
+                ak_api,
+                notification: mailer,
+                storage: s3.clone(),
+                concurrent: slots.clone(),
+            },
+            poll_interval: Duration::from_secs(poll_interval_seconds),
+        });
+    }
 
     let gamedata_root = PathBuf::from(&settings.torappu.asset_base_path).join("gamedata");
     let import_service = AssetMappingImportService {
@@ -91,7 +107,7 @@ pub async fn execute(
 
     let gamedata_ready_marker = gamedata_root.join("latest").join(".gamedata-ready.json");
     let story_usage_service = StoryUsageImportService {
-        database,
+        database: database.clone(),
         gamedata_root: gamedata_root.clone(),
     };
     let gamedata_ready_watcher = GameDataReadyWatcher::new(
@@ -103,26 +119,18 @@ pub async fn execute(
 
     info!("Worker is running. Press Ctrl+C to stop.");
     let launcher_loop = async {
-        if let (Some(service), Some(config)) = (&launcher, &settings.launcher) {
-            crate::worker::launcher::run(
-                service,
-                Duration::from_secs(config.poll_interval_seconds),
-            )
-            .await;
+        if let Some((service, interval)) = &launcher {
+            crate::worker::launcher::run(service, *interval).await;
         } else {
             std::future::pending::<()>().await;
         }
     };
     tokio::select! {
-        () = launcher_loop => {
-            sync_worker.stop();
-        }
-        () = sync_worker.run() => {
-            info!("Worker loop exited.");
-        }
+        () = crate::worker::torappu::run(&database, kubernetes.as_ref(), regions) => {}
+        () = launcher_loop => {}
+        _ = futures::future::join_all(sync_workers.iter().map(SyncWorker::run)) => {}
         () = runtime::shutdown_signal() => {
             info!("Shutdown signal received, stopping worker...");
-            sync_worker.stop();
         }
     }
 

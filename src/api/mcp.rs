@@ -1048,6 +1048,8 @@ impl AkAssetMcpServer {
                 .database
                 .get_version_by_id(id)
                 .await
+                // MCP gamedata status and manifest lookup use the CN tree.
+                .map(|version| version.filter(|row| row.region == crate::config::Region::Cn))
                 .map_err(|error| mcp_error(&error));
         }
         if let Some(res_version) = version.res_version.as_deref() {
@@ -1055,7 +1057,7 @@ impl AkAssetMcpServer {
             return self
                 .state
                 .database
-                .get_version_by_res(res_version)
+                .get_version_by_res(crate::config::Region::Cn, res_version)
                 .await
                 .map_err(|error| mcp_error(&error));
         }

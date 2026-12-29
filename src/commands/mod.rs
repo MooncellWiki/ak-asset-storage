@@ -5,10 +5,16 @@ mod import_story_usage;
 mod seed;
 mod worker;
 
-use crate::{api, config::AppSettings, external::plocate, runtime};
+use crate::{
+    api,
+    config::{AppSettings, Region},
+    external::plocate,
+    runtime,
+};
 use anyhow::Result;
 use clap::Parser;
 use std::{
+    collections::HashSet,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -43,6 +49,16 @@ pub enum Commands {
     Worker {
         #[arg(short, long, default_value = "config.toml")]
         config: String,
+        /// Override ak.regions for Android polling, downloads and Torappu jobs.
+        /// Repeat the flag or separate regions with commas.
+        #[arg(
+            long = "region",
+            value_name = "REGION",
+            value_enum,
+            ignore_case = true,
+            value_delimiter = ','
+        )]
+        regions: Vec<Region>,
         #[arg(long, default_value = "5")]
         concurrent: usize,
         #[arg(long, default_value = "120")]
@@ -58,6 +74,9 @@ pub enum Commands {
     Seed {
         #[arg(short, long, default_value = "config.toml")]
         config: String,
+        /// Android region for every row of the CSV. Does not schedule extraction.
+        #[arg(long, value_enum, ignore_case = true, default_value = "CN")]
+        region: Region,
         #[arg(long)]
         csv_path: PathBuf,
         #[arg(long, default_value = "5")]
@@ -66,6 +85,9 @@ pub enum Commands {
     ImportManifest {
         #[arg(short, long, default_value = "config.toml")]
         config: String,
+        /// Android region of the version and its gamedata directory.
+        #[arg(long, value_enum, ignore_case = true, default_value = "CN")]
+        region: Region,
         #[arg(long)]
         res_version: String,
     },
@@ -73,6 +95,9 @@ pub enum Commands {
     ImportLauncherManifest {
         #[arg(short, long, default_value = "config.toml")]
         config: String,
+        /// Set the PC region for historical manifests. Must match any region in the metadata.
+        #[arg(long, value_name = "CN|TW", value_parser = import_launcher_manifest::parse_region)]
+        region: Option<Region>,
         /// Release metadata JSON files, in import order
         #[arg(required = true, num_args = 1.., value_name = "META_JSON")]
         metadata: Vec<PathBuf>,
@@ -94,6 +119,15 @@ fn init(config: &str) -> Result<(Arc<AppSettings>, sentry::ClientInitGuard)> {
     Ok((settings, sentry))
 }
 
+fn worker_regions(configured: &[Region], mut requested: Vec<Region>) -> Vec<Region> {
+    if requested.is_empty() {
+        return configured.to_vec();
+    }
+    let mut seen = HashSet::new();
+    requested.retain(|region| seen.insert(*region));
+    requested
+}
+
 pub async fn run(cli: Cli) -> Result<()> {
     match cli.command {
         Commands::Server { config } => {
@@ -113,18 +147,21 @@ pub async fn run(cli: Cli) -> Result<()> {
         }
         Commands::Worker {
             config,
+            regions,
             concurrent,
             poll_interval_seconds,
             watch_interval_seconds,
             watch_debounce_seconds,
         } => {
             let (settings, _sentry) = init(&config)?;
+            let regions = worker_regions(&settings.ak.regions, regions);
             let watch_timing = crate::worker::WatchTiming {
                 interval: std::time::Duration::from_secs(watch_interval_seconds),
                 debounce: std::time::Duration::from_secs(watch_debounce_seconds),
             };
             worker::execute(
                 settings.as_ref(),
+                &regions,
                 concurrent,
                 poll_interval_seconds,
                 watch_timing,
@@ -134,26 +171,32 @@ pub async fn run(cli: Cli) -> Result<()> {
         }
         Commands::Seed {
             config,
+            region,
             csv_path,
             concurrent,
         } => {
             let (settings, _sentry) = init(&config)?;
-            seed::execute(settings.as_ref(), &csv_path, concurrent)
+            seed::execute(settings.as_ref(), region, &csv_path, concurrent)
                 .await
                 .map_err(anyhow::Error::from)
         }
         Commands::ImportManifest {
             config,
+            region,
             res_version,
         } => {
             let (settings, _sentry) = init(&config)?;
-            import_manifest::execute(settings.as_ref(), &res_version)
+            import_manifest::execute(settings.as_ref(), region, &res_version)
                 .await
                 .map_err(anyhow::Error::from)
         }
-        Commands::ImportLauncherManifest { config, metadata } => {
+        Commands::ImportLauncherManifest {
+            config,
+            region,
+            metadata,
+        } => {
             let (settings, _sentry) = init(&config)?;
-            import_launcher_manifest::execute(settings.as_ref(), &metadata).await
+            import_launcher_manifest::execute(settings.as_ref(), region, &metadata).await
         }
         Commands::ImportItemDemand { config } => {
             let (settings, _sentry) = init(&config)?;
@@ -176,6 +219,51 @@ pub async fn run(cli: Cli) -> Result<()> {
                     .unwrap_or("dev")
             );
             Ok(())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn worker_region_override_replaces_config_and_deduplicates() {
+        let selected = |args: &[&str]| {
+            let cli = Cli::try_parse_from(["ak", "worker"].into_iter().chain(args.iter().copied()))
+                .unwrap();
+            let Commands::Worker { regions, .. } = cli.command else {
+                unreachable!()
+            };
+            worker_regions(&[Region::Cn, Region::Tw], regions)
+        };
+        assert_eq!(selected(&[]), [Region::Cn, Region::Tw]);
+        assert_eq!(
+            selected(&["--region", "jp,KR", "--region", "JP,eN"]),
+            [Region::Jp, Region::Kr, Region::En]
+        );
+    }
+
+    #[test]
+    fn cli_rejects_invalid_or_ambiguous_regions() {
+        for args in [
+            &["worker", "--region", "CN,unknown"][..],
+            &["seed", "--csv-path", "x", "--region", "KR,EN"],
+            &[
+                "import-manifest",
+                "--res-version",
+                "v",
+                "--region",
+                "TW",
+                "--region",
+                "JP",
+            ],
+            &["import-launcher-manifest", "--region", "JP", "meta.json"],
+        ] {
+            assert!(
+                Cli::try_parse_from(["ak"].into_iter().chain(args.iter().copied())).is_err(),
+                "{args:?}"
+            );
         }
     }
 }

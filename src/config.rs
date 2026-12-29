@@ -1,7 +1,11 @@
 use crate::{AppError, AppResult};
 use serde::{Deserialize, Serialize};
 use serde_variant::to_variant_name;
-use std::{collections::HashSet, env, fs, path::Path};
+use std::{
+    collections::{HashMap, HashSet},
+    env, fs,
+    path::Path,
+};
 use tracing::info;
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -36,6 +40,24 @@ pub struct AkApiConfig {
     pub asset_url: String,
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct AndroidConfig {
+    // Keep the original [ak] keys for CN.
+    #[serde(flatten)]
+    pub cn: AkApiConfig,
+    #[serde(default = "default_regions")]
+    pub regions: Vec<Region>,
+    #[serde(default)]
+    pub endpoints: HashMap<Region, AkApiConfig>,
+}
+
+fn default_regions() -> Vec<Region> {
+    vec![Region::Cn]
+}
+
+// Android and PC share region codes. Keep the published launcher schema name.
+pub use LauncherRegion as Region;
+
 #[derive(
     Debug,
     Clone,
@@ -45,10 +67,14 @@ pub struct AkApiConfig {
     Hash,
     Deserialize,
     Serialize,
+    clap::ValueEnum,
+    sqlx::Type,
     schemars::JsonSchema,
     utoipa::ToSchema,
 )]
 #[serde(rename_all = "UPPERCASE")]
+#[value(rename_all = "UPPERCASE")]
+#[sqlx(type_name = "text", rename_all = "UPPERCASE")]
 pub enum LauncherRegion {
     #[serde(alias = "cn")]
     Cn,
@@ -110,7 +136,7 @@ pub struct LauncherConfig {
 impl Default for LauncherConfig {
     fn default() -> Self {
         Self {
-            regions: vec![LauncherRegion::Cn],
+            regions: default_regions(),
             yostar_version: "1.8.1".into(),
             latest_url: "https://launcher.hypergryph.com/api/proxy/batch_proxy".into(),
             request: latest_game_request("GzD1CpaWgmSq1wew", "abYeZZ16BPluCFyT", "1"),
@@ -479,7 +505,7 @@ pub struct AppSettings {
     pub server: ServerConfig,
     pub database: DatabaseConfig,
     pub mailer: Option<SmtpConfig>,
-    pub ak: AkApiConfig,
+    pub ak: AndroidConfig,
     pub launcher: Option<LauncherConfig>,
     pub s3: S3Config,
     pub sentry: SentryConfig,
@@ -555,6 +581,11 @@ impl AppSettings {
 
     /// Rejects configurations that would silently weaken security at runtime.
     fn validate(&self) -> AppResult<()> {
+        if self.ak.regions.is_empty()
+            || self.ak.regions.iter().collect::<HashSet<_>>().len() != self.ak.regions.len()
+        {
+            return Err(anyhow::anyhow!("ak.regions must contain distinct regions").into());
+        }
         if let Some(launcher) = &self.launcher {
             launcher.validate()?;
             if launcher.concurrency + 1 >= self.database.max_connections.unwrap_or(10) as usize {
@@ -603,6 +634,21 @@ impl AppSettings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn android_regions_are_independent_of_pc_and_kubernetes() {
+        let content = include_str!("../example.toml");
+        let mut settings = AppSettings::from_toml(content, |_| None).unwrap();
+        assert_eq!(settings.ak.regions, [Region::Cn]);
+        settings.torappu.kubernetes = None;
+        settings.launcher = None;
+        settings.ak.regions = vec![Region::Jp, Region::Tw];
+        settings.validate().unwrap();
+        settings.ak.regions.push(Region::Tw);
+        assert!(settings.validate().is_err());
+        settings.ak.regions.clear();
+        assert!(settings.validate().is_err());
+    }
 
     #[test]
     fn launcher_tracking_is_optional_and_validates_configuration() {
@@ -669,9 +715,13 @@ mod tests {
             },
             mailer: None,
             launcher: None,
-            ak: AkApiConfig {
-                conf_url: String::new(),
-                asset_url: String::new(),
+            ak: AndroidConfig {
+                regions: default_regions(),
+                endpoints: HashMap::new(),
+                cn: AkApiConfig {
+                    conf_url: String::new(),
+                    asset_url: String::new(),
+                },
             },
             s3: S3Config {
                 endpoint: String::new(),

@@ -868,6 +868,13 @@ mod archival {
             service.discover(region).await.unwrap();
         }
         assert_eq!(state.requests.lock().unwrap()["shared/game_files"], 2);
+        assert_eq!(
+            sqlx::query_scalar!("SELECT count(*) FROM torappu_jobs")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            Some(0)
+        );
         let mut ids = Vec::new();
         for region in config.regions {
             let page = db
@@ -1079,10 +1086,23 @@ mod archival {
             local_ciphertext
         );
 
-        std::fs::remove_file(local_game_files).unwrap();
+        std::fs::remove_file(&local_game_files).unwrap();
         let mut remote = metadata("79.0.0", &hex::encode(Md5::digest(&remote_ciphertext)));
         remote["region"] = "TW".into();
         std::fs::write(&remote_metadata, remote.to_string()).unwrap();
+        let conflict = run().args(["--region", "CN"]).output().await.unwrap();
+        assert!(!conflict.status.success());
+        assert!(
+            String::from_utf8_lossy(&conflict.stderr)
+                .contains("--region CN conflicts with metadata region TW")
+        );
+        assert_eq!(
+            db.list_launcher_releases(None, false, 100)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
         let resumed = run().output().await.unwrap();
         assert!(
             resumed.status.success(),
@@ -1098,8 +1118,31 @@ mod archival {
         assert_eq!(new.total_files, 4);
         assert_eq!(new.archived_files, 0);
         assert_eq!(
+            sqlx::query_scalar!("SELECT count(*) FROM torappu_jobs")
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            Some(0)
+        );
+        assert_eq!(
             db.launcher_manifest(new.id).await.unwrap().unwrap(),
             remote_ciphertext
+        );
+
+        // The old metadata has no region. Reuse it for TW alongside a declared TW release.
+        std::fs::write(&local_game_files, local_ciphertext).unwrap();
+        let tw = run().args(["--region", "tw"]).output().await.unwrap();
+        assert!(
+            tw.status.success(),
+            "{}",
+            String::from_utf8_lossy(&tw.stderr)
+        );
+        let releases = db.list_launcher_releases(None, false, 100).await.unwrap();
+        assert_eq!(releases.len(), 3);
+        assert!(
+            releases
+                .iter()
+                .any(|release| release.region == "TW" && release.package_version == "78.0.0")
         );
         upstream.abort();
     }

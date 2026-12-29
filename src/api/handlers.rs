@@ -10,9 +10,11 @@ use crate::{
             DockerLaunchRequest, DockerLaunchResponse, Health, ManifestChildrenQuery,
             ManifestDetailQuery, ManifestSearchQuery, StoryResourceListQuery,
             StoryResourceListResponse, StoryResourceUsageQuery, StoryResourceUsageResponse,
+            VersionListQuery,
         },
         utils::{escape_like, json},
     },
+    config::Region,
     database::model::{
         AssetMappingDetails, BundleDetails, ManifestNode, VersionDetails, VersionSummary,
     },
@@ -39,9 +41,17 @@ pub async fn health(State(state): State<AppState>) -> Json<Health> {
 }
 
 #[debug_handler]
-#[utoipa::path(get, path = "/version", tag = "version", responses((status = OK, body = [VersionSummary])))]
-pub async fn list_version(State(state): State<AppState>) -> WebResult<Response> {
-    Ok(json(state.database.query_versions().await?))
+#[utoipa::path(get, path = "/version", tag = "version", params(VersionListQuery), responses((status = OK, body = [VersionSummary])))]
+pub async fn list_version(
+    State(state): State<AppState>,
+    Query(query): Query<VersionListQuery>,
+) -> WebResult<Response> {
+    Ok(json(
+        state
+            .database
+            .query_region_versions(query.region.unwrap_or(Region::Cn))
+            .await?,
+    ))
 }
 
 #[debug_handler]
@@ -91,7 +101,12 @@ pub async fn bundle_history(
     if query.path.trim().is_empty() || query.path.contains('\0') {
         return Err(WebError::BadRequest("invalid bundle path".to_string()));
     }
-    Ok(json(state.database.bundle_history(&query.path).await?))
+    Ok(json(
+        state
+            .database
+            .bundle_history(query.region.unwrap_or(Region::Cn), &query.path)
+            .await?,
+    ))
 }
 
 #[debug_handler]
@@ -290,6 +305,7 @@ pub async fn launch_container(
 
     let container_name = kubernetes
         .launch_container(
+            &state.database,
             &payload.client_version,
             &payload.res_version,
             previous_version,

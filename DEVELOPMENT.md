@@ -98,6 +98,24 @@ Job 会把 `tmp/asset` 挂载到容器内的 `/app/storage`（`STORAGE_DIR=/app/
 - Torappu 镜像默认以 `10001:10001` 运行；本地 `just gen-config` 会将当前开发者的 UID/GID 写入 `run_as_user` / `run_as_group`，使解包产物与宿主机进程文件属主一致（UID/GID 不可为 0）。
 - 集群生产部署时请参考 [deploy/k3s/rbac.yaml](deploy/k3s/rbac.yaml) 配置 ServiceAccount 与 RBAC，并**务必在集群侧配合准入策略**约束允许的镜像、卷路径与安全上下文（仅靠 RBAC 的 `jobs.create` 无法限制 Job 模板内容）；私有镜像仓库凭据由节点 kubelet 配置（k3s 为 `/etc/rancher/k3s/registries.yaml`）。
 
+### 自动调度
+
+按 `ak.regions` 分别轮询 Android 的 `version` 接口，默认仅 CN。台服使用 GRYPHLINE 配置服务和独立的资源 CDN，韩、日、英服使用各自的 Yostar 地址。可通过 `[ak.endpoints.JP]` 等配置覆盖单服的 `conf_url` 和 `asset_url`。PC 启动器配置、清单变更和补录均不影响 Android 调度。
+
+1. 每服首次发现资源版本时，worker 保存热更清单并归档全部 AB。重复的 `resVersion` 直接跳过，单独变动客户端版本不会触发解包。
+2. 从该服第二个资源版本开始，若配置了 `[torappu.kubernetes]`，新版本和引用同服上一版的 `torappu_jobs` 记录在一个事务中提交。下载和解包各自推进。移除某一区服会暂停该服轮询、下载和待提交的解包请求，重新启用后恢复。各服的 `seed` 和手动补录都不会入队。
+3. worker 每 5 秒检查队列，按版本入库顺序向同一个 `job_name` 提交任务。自动和手动任务共用该名称。遇到正在运行的 Job 时等待 15 秒，提交失败或 worker 中断后可在 2 分钟租约到期后重试。Kubernetes 接受任务后出队，已启动的 Job 执行失败不会自动重新入队。
+
+镜像入口保持 `torappu run`。国服沿用原参数，外服附加 `--region` 并传入已入库的版本对。例如日服任务等价于以下命令。
+
+```bash
+torappu run "$client" "$res" --region JP -c "$previous_client" -r "$previous_res"
+```
+
+外服默认执行 GameData、StoryArchive 和 LevelArchive，输出至 `asset/gamedata/<区服>/`。国服继续使用 `asset/gamedata/`，worker 只监听国服的清单、物品需求和剧情资源。可以单独运行 `cargo test --locked --all-features --lib live_regional_manifests -- --ignored --nocapture` 检查四个外服的线上版本和热更清单。
+
+升级前运行 `sqlx migrate run`，先升级 server 与 worker 再启用外服。旧版程序无法按区服区分 Android 记录。迁移回滚会检查解包队列和外服版本，任一存在时会拒绝回滚以避免数据丢失。
+
 ### 手动触发解包与排查
 
 `server` 启动后，可通过 `POST /api/v1/docker/launch` 手动触发一次解包 Job（沿用历史接口路径，底层创建的是 Kubernetes Job）：
@@ -108,8 +126,6 @@ Job 会把 `tmp/asset` 挂载到容器内的 `/app/storage`（`STORAGE_DIR=/app/
   - `prev_client_version`、`prev_res_version`：同时提供时执行差分解包，省略时执行全量解包
   - `include`、`exclude`：逗号分隔的任务筛选名单
 
-`worker` 检测到新版本且数据库已有上一版本时会自动触发解包；首次入库版本不会自动触发。
-
 查看解包状态与日志：
 
 ```bash
@@ -119,7 +135,7 @@ kubectl -n ak-dev logs -f job/ak-asset-job-dev
 
 常见情况说明：
 
-- 同名 Job 正在运行时会拒绝重复触发；已结束（成功或失败）的旧 Job 会在下次触发时自动清理替换。
+- 同名 Job 正在运行时会拒绝重复触发。手动或自动任务替换已结束（成功或失败）的 Job 前，会按旧 Job 的 `queue-id` 注解确认对应请求已出队，防止 worker 在提交后中断导致重复解包。若数据库确认失败，会保留旧 Job 并中止本次替换。没有该注解的手动 Job 可直接替换。
 - 超过 `active_deadline_seconds`（默认 6 小时）仍未完成的 Job（包括卡在拉取镜像或 Pending）会被集群自动标记失败，避免永久占用启动槽位。
 - 如果配置的 `service_account_name` 尚未在目标命名空间创建，Job 会留下 `FailedCreate` 事件而无 Pod，且后续触发会提示 `already running`。使用 `kubectl -n ak-dev describe job ak-asset-job-dev` 确认原因后补建对应账号即可。
 
@@ -127,9 +143,20 @@ kubectl -n ak-dev logs -f job/ak-asset-job-dev
 
 ### 补录历史 Android 资源版本
 
-Android 资源版本按完整的 `res`（前缀格式 `YY-MM-DD-HH-MM-SS`）字节序从小到大排列，API、外键和游标则使用数字 `id` 引用版本，因此补录历史版本可以按任意顺序写入，`res` 唯一约束会自动防止重复。
+各区服的 Android 资源版本按完整的 `res`（前缀格式 `YY-MM-DD-HH-MM-SS`）字节序从小到大排列，API、外键和游标则使用数字 `id` 引用版本，因此补录历史版本可以按任意顺序写入，`(region, res)` 唯一约束会自动防止重复。
 
-**操作步骤：**
+如果上游仍可提供热更清单和 AB，可用 `seed` 补录。每个 CSV 只放一个区服的版本，每行依次为资源版本和客户端版本，无表头。例如补录日服。
+
+```bash
+printf '%s,%s\n' "$res" "$client" > jp.csv
+ak-asset-storage seed -c config.toml --region JP --csv-path jp.csv
+```
+
+`seed` 会下载该服所有待完成版本，包括此前中断的下载。下载失败时命令返回非零退出码，补齐源文件后可重新执行。外服清单中的 `versionId` 必须与 CSV 的资源版本一致。
+
+若已有解包生成的 `resource_manifest_idx.json`，可执行 `ak-asset-storage import-manifest --region JP --res-version "$res"` 导入映射。该命令按区服和资源版本查找记录。相对于 `torappu.asset_base_path`，日服清单位于 `gamedata/JP/<res>/`，国服沿用 `gamedata/<res>/`。两个命令省略区服时均默认 CN。
+
+**从本地热更清单补录国服**
 
 1. 准备好对应版本的原始清单文件，保存为当前目录下的 `hot_update_list.json`（可从 `<asset_url>/<res>/hot_update_list.json` 或历史归档获取），并确认 `worker` 配置的 `[ak].asset_url` 可访问该版本的资源包。
    > 若历史清单缺少 `versionId` 字段，请先通过归档路径或下载记录核对版本号——清单错配会导致 worker 误用旧版资源包并将错误记录标记为就绪。
@@ -172,17 +199,17 @@ SQL
 4. 可通过以下查询检查版本排序与归档状态：
 
 ```sql
-SELECT id, res, client, is_ready FROM versions ORDER BY res COLLATE "C";
+SELECT region, id, res, client, is_ready FROM versions ORDER BY region, res COLLATE "C";
 ```
 
 注意事项：
 
-- 历史版本与线上版本共用下载队列；如果某个历史版本在源站缺包，`worker` 会每分钟重试并阻塞后续队列，补齐源文件后会自动恢复。
+- 历史版本与线上版本共用下载队列；如果某个历史版本在源站缺包，`worker` 会每分钟重试并阻塞该区服后续版本的下载，补齐源文件后会自动恢复。
 - `worker` 只负责归档原始资源包；如需解包历史版本的 gamedata，请在单独的 Torappu 存储目录中手动执行，避免覆盖线上的 `gamedata/latest`。
 
 ### 补录历史 PC 客户端清单
 
-该命令支持 CN 和 TW 的 `game_files`。台服的元数据文件需包含 `"region": "TW"`，省略 `region` 时沿用国服默认值。不同区服的同版本清单各自保存。
+该命令支持 CN 和 TW 的 `game_files`。可用 `--region TW` 为整批台服文件指定区服。省略参数时，逐个读取元数据的 `region`，缺省为 CN。参数和文件声明的区服冲突时，该文件导入失败，之前已提交的版本保留。不同区服的同版本清单各自保存。
 
 传入一个或多个包含版本元信息的 `.meta.json` 文件（含 `version`、`client_version`、`file_path`、`game_files_md5`，可选本地密文路径 `game_files_path`，相对路径以该 `.meta.json` 所在目录为基准）：
 

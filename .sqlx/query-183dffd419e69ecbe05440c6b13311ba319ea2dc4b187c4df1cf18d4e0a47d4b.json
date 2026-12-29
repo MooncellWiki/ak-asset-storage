@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, res, client, is_ready, hot_update_list, asset_mapping_status AS \"asset_mapping_status!: AssetMappingStatus\" FROM versions WHERE res = $1",
+  "query": "SELECT id, region AS \"region: Region\", res, client, is_ready, hot_update_list,\n                      asset_mapping_status AS \"asset_mapping_status: AssetMappingStatus\"\n               FROM versions WHERE region = $1 AND NOT is_ready ORDER BY res COLLATE \"C\" LIMIT 1",
   "describe": {
     "columns": [
       {
@@ -16,6 +16,17 @@
       },
       {
         "ordinal": 1,
+        "name": "region: Region",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "versions",
+            "name": "region"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
         "name": "res",
         "type_info": "Varchar",
         "origin": {
@@ -26,7 +37,7 @@
         }
       },
       {
-        "ordinal": 2,
+        "ordinal": 3,
         "name": "client",
         "type_info": "Varchar",
         "origin": {
@@ -37,7 +48,7 @@
         }
       },
       {
-        "ordinal": 3,
+        "ordinal": 4,
         "name": "is_ready",
         "type_info": "Bool",
         "origin": {
@@ -48,7 +59,7 @@
         }
       },
       {
-        "ordinal": 4,
+        "ordinal": 5,
         "name": "hot_update_list",
         "type_info": "Text",
         "origin": {
@@ -59,8 +70,8 @@
         }
       },
       {
-        "ordinal": 5,
-        "name": "asset_mapping_status!: AssetMappingStatus",
+        "ordinal": 6,
+        "name": "asset_mapping_status: AssetMappingStatus",
         "type_info": {
           "Custom": {
             "name": "asset_mapping_status",
@@ -92,8 +103,9 @@
       false,
       false,
       false,
+      false,
       false
     ]
   },
-  "hash": "b25980440bf0ebcef1734aae3f64c6af1ca3a16fa64693627604964097a285f5"
+  "hash": "183dffd419e69ecbe05440c6b13311ba319ea2dc4b187c4df1cf18d4e0a47d4b"
 }

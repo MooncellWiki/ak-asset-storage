@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, client AS client_version, res AS res_version, is_ready,\n                      asset_mapping_status::text AS \"asset_mapping_status!\"\n               FROM versions ORDER BY res COLLATE \"C\"",
+  "query": "SELECT id, client AS client_version, res AS res_version, is_ready,\n                      asset_mapping_status::text AS \"asset_mapping_status!\"\n               FROM versions WHERE region = $1 ORDER BY res COLLATE \"C\"",
   "describe": {
     "columns": [
       {
@@ -55,7 +55,9 @@
       }
     ],
     "parameters": {
-      "Left": []
+      "Left": [
+        "Text"
+      ]
     },
     "nullable": [
       false,
@@ -65,5 +67,5 @@
       null
     ]
   },
-  "hash": "e18d2a758e40a766c8ceb495aec6fcd519847a34ac67f3ba4d79e5a201bf5fb8"
+  "hash": "335c762de3b3bb6b745a4f7a8b124df8c371c9026abaf369b514794db1b42001"
 }

@@ -107,17 +107,19 @@ impl ABInfo {
 
     #[must_use]
     pub fn url(&self) -> String {
-        let path = self.name.replace('/', "_").replace('#', "__");
-        if let Some((left, _)) = path.rsplit_once('.') {
-            format!("{left}.dat")
-        } else {
-            path
-        }
+        let path = self.name.replace(['/', '\\'], "_").replace('#', "__");
+        let stem = match path.rsplit_once('.') {
+            Some((stem, extension)) if !extension.is_empty() => stem,
+            _ => &path,
+        };
+        format!("{stem}.dat")
     }
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct HotUpdateList {
+    #[serde(rename = "versionId")]
+    pub version_id: Option<String>,
     #[serde(rename = "abInfos")]
     ab_infos: Vec<ABInfo>,
     #[serde(skip)]
@@ -131,7 +133,7 @@ impl HotUpdateList {
 
         Ok(Self {
             raw: json_string.to_string(),
-            ab_infos: parsed.ab_infos,
+            ..parsed
         })
     }
 
@@ -149,6 +151,27 @@ impl HotUpdateList {
 #[cfg(test)]
 mod tests {
     use super::{ABInfo, ABMeta, HotUpdateList};
+
+    #[test]
+    fn bundle_urls_follow_torappu_file_naming() {
+        let mut info = ABInfo {
+            name: String::new(),
+            hash: String::new(),
+            md5: String::new(),
+            ab_size: 0,
+            total_size: 0,
+            meta: ABMeta::None,
+        };
+        for (name, file) in [
+            (r"arts\avg/icon#1.ab", "arts_avg_icon__1.dat"),
+            ("anon/path.bin", "anon_path.dat"),
+            ("name.with.dots.idx", "name.with.dots.dat"),
+            ("no_extension", "no_extension.dat"),
+        ] {
+            info.name = name.into();
+            assert_eq!(info.url(), file);
+        }
+    }
 
     #[test]
     fn archive_match_requires_trusted_md5_and_same_size() {

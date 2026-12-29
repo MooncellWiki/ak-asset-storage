@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, res, client, is_ready, hot_update_list,\n                      asset_mapping_status AS \"asset_mapping_status!: AssetMappingStatus\"\n               FROM versions WHERE asset_mapping_status = $1\n               ORDER BY res COLLATE \"C\" DESC LIMIT 1",
+  "query": "SELECT id, region AS \"region: Region\", res, client, is_ready, hot_update_list,\n                      asset_mapping_status AS \"asset_mapping_status: AssetMappingStatus\"\n               FROM versions WHERE id = $1",
   "describe": {
     "columns": [
       {
@@ -16,6 +16,17 @@
       },
       {
         "ordinal": 1,
+        "name": "region: Region",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "versions",
+            "name": "region"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
         "name": "res",
         "type_info": "Varchar",
         "origin": {
@@ -26,7 +37,7 @@
         }
       },
       {
-        "ordinal": 2,
+        "ordinal": 3,
         "name": "client",
         "type_info": "Varchar",
         "origin": {
@@ -37,7 +48,7 @@
         }
       },
       {
-        "ordinal": 3,
+        "ordinal": 4,
         "name": "is_ready",
         "type_info": "Bool",
         "origin": {
@@ -48,7 +59,7 @@
         }
       },
       {
-        "ordinal": 4,
+        "ordinal": 5,
         "name": "hot_update_list",
         "type_info": "Text",
         "origin": {
@@ -59,8 +70,8 @@
         }
       },
       {
-        "ordinal": 5,
-        "name": "asset_mapping_status!: AssetMappingStatus",
+        "ordinal": 6,
+        "name": "asset_mapping_status: AssetMappingStatus",
         "type_info": {
           "Custom": {
             "name": "asset_mapping_status",
@@ -83,18 +94,7 @@
     ],
     "parameters": {
       "Left": [
-        {
-          "Custom": {
-            "name": "asset_mapping_status",
-            "kind": {
-              "Enum": [
-                "pending",
-                "importing",
-                "ready"
-              ]
-            }
-          }
-        }
+        "Int4"
       ]
     },
     "nullable": [
@@ -103,8 +103,9 @@
       false,
       false,
       false,
+      false,
       false
     ]
   },
-  "hash": "43f383708ad2f4842a0282c7f2091622fb4cd9105b0a0c6994a4265e75ccda02"
+  "hash": "dd81af743384ff3ab396b0db169281c5c1b9d4311228ef8fb63cf9f7f6fa7dbb"
 }

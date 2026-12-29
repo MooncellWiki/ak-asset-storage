@@ -1,4 +1,7 @@
-use crate::{AppError, AppResult, config::SmtpConfig};
+use crate::{
+    AppError, AppResult,
+    config::{Region, SmtpConfig},
+};
 use lettre::{
     AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor,
     address::AddressError,
@@ -14,8 +17,9 @@ pub enum NotificationClient {
 }
 
 impl NotificationClient {
-    pub fn new(config: &Option<SmtpConfig>) -> AppResult<Self> {
-        Ok(if let Some(cfg) = config {
+    pub fn for_region(config: Option<&SmtpConfig>, region: Region) -> AppResult<Self> {
+        // Notification links point to the CN-only diff page.
+        Ok(if let (Region::Cn, Some(cfg)) = (region, config) {
             Self::Smtp(SmtpNotificationClient::new(cfg)?)
         } else {
             Self::Empty

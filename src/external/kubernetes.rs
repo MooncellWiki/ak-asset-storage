@@ -1,8 +1,9 @@
 use crate::{
     AppError, AppResult,
-    config::{KubernetesConfig, KubernetesVolumeMount},
+    config::{KubernetesConfig, KubernetesVolumeMount, Region},
+    database::{Database, torappu_jobs::TorappuJob},
 };
-use anyhow::anyhow;
+use anyhow::{Context, anyhow};
 use k8s_openapi::api::batch::v1::Job;
 use k8s_openapi::api::core::v1::{
     Capabilities, Container, EnvVar, HostPathVolumeSource, PersistentVolumeClaimVolumeSource,
@@ -29,6 +30,7 @@ const JOB_DELETION_POLL_INTERVAL_SECS: u64 = 1;
 /// precondition conflict on delete, or 409 on create) before giving up.
 const LAUNCH_CONTENTION_RETRIES: usize = 3;
 const MANAGED_BY_LABEL: &str = "app.kubernetes.io/managed-by";
+const QUEUE_ID: &str = "ak-asset-storage.prts.wiki/queue-id";
 /// Fixed so the container name stays a valid DNS-1123 label whatever the
 /// (DNS subdomain) Job name is.
 const CONTAINER_NAME: &str = "extractor";
@@ -66,26 +68,59 @@ impl KubernetesClient {
     /// through the shared output volume, not through this API.
     pub async fn launch_container(
         &self,
+        database: &Database,
         client_version: &str,
         res_version: &str,
         previous_version: Option<(&str, &str)>,
         include: Option<&str>,
         exclude: Option<&str>,
     ) -> AppResult<String> {
-        let job_name = self.config.job_name.as_str();
-        let jobs: Api<Job> = Api::namespaced(self.client.clone(), &self.config.namespace);
         // Built before touching the cluster so a config error fails the
         // launch without deleting the previous finished Job and its status.
         // Image pulls, node-level registry credentials and retries are
         // handled by kubelet, so there is no client-side pull loop here.
         let job = build_job(
             &self.config,
+            Region::Cn,
             client_version,
             res_version,
             previous_version,
             include,
             exclude,
         )?;
+        self.submit(database, &job, None).await?;
+        Ok(job.name_any())
+    }
+
+    /// Returns the Job name on acceptance, or `None` if the claim is stale.
+    pub(crate) async fn submit_queued(
+        &self,
+        database: &Database,
+        request: &TorappuJob,
+    ) -> AppResult<Option<String>> {
+        let mut job = build_job(
+            &self.config,
+            request.region,
+            &request.client,
+            &request.res,
+            Some((&request.previous_client, &request.previous_res)),
+            None,
+            None,
+        )?;
+        job.annotations_mut()
+            .insert(QUEUE_ID.to_owned(), request.id.to_string());
+        let accepted = self.submit(database, &job, Some(request)).await?;
+        Ok(accepted.then(|| job.name_any()))
+    }
+
+    async fn submit(
+        &self,
+        database: &Database,
+        job: &Job,
+        request: Option<&TorappuJob>,
+    ) -> AppResult<bool> {
+        let job_name = self.config.job_name.as_str();
+        let jobs: Api<Job> = Api::namespaced(self.client.clone(), &self.config.namespace);
 
         // Job objects are immutable, so a finished Job must be deleted before
         // it can be recreated under the same name. The fixed name doubles as
@@ -100,48 +135,71 @@ impl KubernetesClient {
         // conflict the loop re-reads and re-decides instead of returning a
         // stale success.
         for attempt in 0..=LAUNCH_CONTENTION_RETRIES {
-            match jobs.get(job_name).await {
-                Ok(existing) => {
-                    if job_is_active(&existing) {
-                        return Err(AppError::JobAlreadyRunning(job_name.to_owned()));
-                    }
-
-                    info!("Job {job_name} exists but is not running, removing it");
-                    let existing_uid = existing.uid();
-                    let delete_params = DeleteParams {
-                        // batch/v1 Jobs orphan their pods unless told
-                        // otherwise; cascade so finished pods do not pile up.
-                        propagation_policy: Some(PropagationPolicy::Background),
-                        preconditions: Some(Preconditions {
-                            uid: existing_uid.clone(),
-                            resource_version: None,
-                        }),
-                        ..Default::default()
-                    };
-                    match jobs.delete(job_name, &delete_params).await {
-                        Ok(_) => {}
-                        Err(kube::Error::Api(err)) if err.code == 409 || err.code == 404 => {
-                            info!(
-                                "Job {job_name} changed under us on attempt {}, re-reading",
-                                attempt + 1
-                            );
-                            continue;
-                        }
-                        Err(err) => return Err(AppError::ExternalService(err.into())),
-                    }
-                    wait_for_job_deleted(&jobs, job_name, existing_uid.as_deref()).await?;
-                    info!("Job deleted: {job_name}");
-                }
-                Err(kube::Error::Api(err)) if err.code == 404 => {
-                    info!("Job {job_name} does not exist, will create new one");
-                }
-                Err(err) => return Err(AppError::ExternalService(err.into())),
+            let existing = jobs
+                .get_opt(job_name)
+                .await
+                .map_err(|err| AppError::ExternalService(err.into()))?;
+            let queue_id = existing
+                .as_ref()
+                .and_then(|job| job.annotations().get(QUEUE_ID))
+                .map(|id| id.parse())
+                .transpose()
+                .with_context(|| format!("Invalid {QUEUE_ID} on Job {job_name}"))
+                .map_err(AppError::ExternalService)?;
+            if let Some(id) = queue_id
+                && request.is_some_and(|request| request.id == id)
+            {
+                return Ok(true);
+            }
+            if existing.as_ref().is_some_and(job_is_active) {
+                return Err(AppError::JobAlreadyRunning(job_name.to_owned()));
             }
 
-            match jobs.create(&PostParams::default(), &job).await {
+            // Check after GET, even on a 404. A concurrent launcher may have
+            // acknowledged and removed this request's Job since we claimed it.
+            if let Some(request) = request
+                && !database.owns_torappu_job(request).await?
+            {
+                return Ok(false);
+            }
+            if let Some(existing) = existing {
+                // Preserve evidence of acceptance before replacing the only
+                // Job carrying the queue ID, including on a manual launch.
+                if let Some(id) = queue_id {
+                    database.acknowledge_torappu_job(id).await?;
+                }
+
+                info!("Job {job_name} exists but is not running, removing it");
+                let existing_uid = existing.uid();
+                let delete_params = DeleteParams {
+                    // batch/v1 Jobs orphan their pods unless told
+                    // otherwise; cascade so finished pods do not pile up.
+                    propagation_policy: Some(PropagationPolicy::Background),
+                    preconditions: Some(Preconditions {
+                        uid: existing_uid.clone(),
+                        resource_version: None,
+                    }),
+                    ..Default::default()
+                };
+                match jobs.delete(job_name, &delete_params).await {
+                    Ok(_) => {}
+                    Err(kube::Error::Api(err)) if err.code == 409 || err.code == 404 => {
+                        info!(
+                            "Job {job_name} changed under us on attempt {}, re-reading",
+                            attempt + 1
+                        );
+                        continue;
+                    }
+                    Err(err) => return Err(AppError::ExternalService(err.into())),
+                }
+                wait_for_job_deleted(&jobs, job_name, existing_uid.as_deref()).await?;
+                info!("Job deleted: {job_name}");
+            }
+
+            match jobs.create(&PostParams::default(), job).await {
                 Ok(_) => {
                     info!("Job started successfully: {job_name}");
-                    return Ok(job_name.to_string());
+                    return Ok(true);
                 }
                 // A concurrent launch created the Job between our check and
                 // create; re-read to report what actually occupies the name.
@@ -203,6 +261,7 @@ async fn wait_for_job_deleted(jobs: &Api<Job>, job_name: &str, uid: Option<&str>
 
 fn build_job(
     config: &KubernetesConfig,
+    region: Region,
     client_version: &str,
     res_version: &str,
     previous_version: Option<(&str, &str)>,
@@ -212,6 +271,9 @@ fn build_job(
     // The image's ENTRYPOINT is preserved; only its CMD is overridden, which
     // is exactly what the Docker implementation's `cmd` did.
     let mut args = vec![client_version.to_string(), res_version.to_string()];
+    if region != Region::Cn {
+        args.extend(["--region".to_owned(), region.code().to_owned()]);
+    }
     if let Some((prev_client_version, prev_res_version)) = previous_version {
         args.extend([
             "-c".to_string(),
@@ -240,8 +302,6 @@ fn build_job(
             ..Default::default()
         },
         spec: Some(k8s_openapi::api::batch::v1::JobSpec {
-            // Launch exactly once, like `docker run` did; the launch endpoint
-            // stays the retry knob for operators.
             backoff_limit: Some(0),
             // backoffLimit does not count pods that never start, and only a
             // terminal condition frees the single-flight slot; the deadline
@@ -366,7 +426,11 @@ fn build_volumes(mounts: &[KubernetesVolumeMount]) -> (Vec<Volume>, Vec<VolumeMo
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::KubernetesVolumeMount;
+    use crate::{
+        config::KubernetesVolumeMount,
+        database::row::{AssetMappingStatus, VersionRow},
+        worker::torappu::dispatch,
+    };
     use axum::{
         Json, Router,
         extract::State,
@@ -402,6 +466,7 @@ mod tests {
     fn job_builds_command_args_in_launch_contract_order() {
         let job = build_job(
             &config(),
+            Region::Cn,
             "2.7.41",
             "26-05-27",
             Some(("2.7.31", "26-05-20")),
@@ -439,8 +504,16 @@ mod tests {
 
     #[test]
     fn job_builds_command_args_without_previous_version() {
-        let job = build_job(&config(), "c", "r", None, Some("CharSpine"), Some("Video"))
-            .expect("job builds");
+        let job = build_job(
+            &config(),
+            Region::Cn,
+            "c",
+            "r",
+            None,
+            Some("CharSpine"),
+            Some("Video"),
+        )
+        .expect("job builds");
         let pod = job.spec.unwrap().template.spec.unwrap();
         assert_eq!(
             pod.containers[0].args.as_deref().unwrap(),
@@ -450,7 +523,7 @@ mod tests {
 
     #[test]
     fn job_wires_volumes() {
-        let job = build_job(&config(), "c", "r", None, None, None).expect("job builds");
+        let job = build_job(&config(), Region::Cn, "c", "r", None, None, None).expect("job builds");
         let spec = job.spec.as_ref().unwrap();
         let pod_spec = spec.template.spec.as_ref().unwrap();
 
@@ -474,7 +547,7 @@ mod tests {
 
     #[test]
     fn extractor_cannot_inherit_launcher_credentials_or_container_privileges() {
-        let job = build_job(&config(), "c", "r", None, None, None).expect("job builds");
+        let job = build_job(&config(), Region::Cn, "c", "r", None, None, None).expect("job builds");
         let pod = job.spec.unwrap().template.spec.unwrap();
 
         assert_eq!(
@@ -503,7 +576,7 @@ mod tests {
         let mut config = config();
         config.run_as_user = Some(1000);
         config.run_as_group = Some(2000);
-        let job = build_job(&config, "c", "r", None, None, None).expect("job builds");
+        let job = build_job(&config, Region::Cn, "c", "r", None, None, None).expect("job builds");
         let pod = job.spec.unwrap().template.spec.unwrap();
         let security = pod.containers[0].security_context.as_ref().unwrap();
 
@@ -531,7 +604,7 @@ mod tests {
             pvc: None,
             host_path: Some("/srv/storage".to_string()),
         }]);
-        let job = build_job(&config, "c", "r", None, None, None).expect("job builds");
+        let job = build_job(&config, Region::Cn, "c", "r", None, None, None).expect("job builds");
         let volumes = job.spec.unwrap().template.spec.unwrap().volumes.unwrap();
         let host_path = volumes[0].host_path.as_ref().unwrap();
         assert_eq!(host_path.path, "/srv/storage");
@@ -540,7 +613,7 @@ mod tests {
 
     #[test]
     fn job_metadata_targets_the_configured_namespace() {
-        let job = build_job(&config(), "c", "r", None, None, None).expect("job builds");
+        let job = build_job(&config(), Region::Cn, "c", "r", None, None, None).expect("job builds");
         let metadata = &job.metadata;
         assert_eq!(metadata.name.as_deref(), Some("ak-asset-job"));
         assert_eq!(metadata.namespace.as_deref(), Some("ak-asset-storage"));
@@ -569,7 +642,7 @@ mod tests {
     fn malformed_env_var_rejects_the_launch() {
         let mut config = config();
         config.env_vars = Some(vec!["MISSING_SEPARATOR".to_string()]);
-        let error = build_job(&config, "c", "r", None, None, None).unwrap_err();
+        let error = build_job(&config, Region::Cn, "c", "r", None, None, None).unwrap_err();
         assert!(error.to_string().contains("MISSING_SEPARATOR"), "{error:?}");
     }
 
@@ -683,6 +756,11 @@ mod tests {
             format!("uid-{}", self.next_uid.fetch_add(1, Ordering::SeqCst))
         }
 
+        fn finish(&self, condition: &str) {
+            self.job.lock().unwrap().as_mut().unwrap()["status"] =
+                json!({"conditions": [{"type": condition, "status": "True"}]});
+        }
+
         fn current_uid(&self) -> Option<serde_json::Value> {
             self.job
                 .lock()
@@ -789,9 +867,213 @@ mod tests {
     }
 
     async fn launch(launcher: &KubernetesClient) -> AppResult<String> {
+        // Manual Jobs without a queue ID must remain replaceable during a DB outage.
+        let pool = sqlx::PgPool::connect_lazy_with(sqlx::postgres::PgConnectOptions::new());
+        pool.close().await;
+        launch_with_queue(launcher, &Database::from_test_pool(pool)).await
+    }
+
+    async fn launch_with_queue(launcher: &KubernetesClient, db: &Database) -> AppResult<String> {
         launcher
-            .launch_container("c", "r", Some(("pc", "pr")), None, None)
+            .launch_container(db, "c", "r", Some(("pc", "pr")), None, None)
             .await
+    }
+
+    fn version(region: Region, n: u32) -> VersionRow {
+        VersionRow {
+            id: None,
+            region,
+            client: format!("client-{n}"),
+            res: format!("res-{n}"),
+            is_ready: false,
+            hot_update_list: "{}".to_owned(),
+            asset_mapping_status: AssetMappingStatus::Pending,
+        }
+    }
+
+    #[sqlx::test]
+    async fn regional_jobs_pin_versions_and_deduplicate_submissions(pool: sqlx::PgPool) {
+        use Region::{Cn, En, Jp, Kr, Tw};
+        let db = Database::from_test_pool(pool);
+        for region in [Tw, Kr, Jp, En] {
+            let fake = Arc::new(FakeJobs::default());
+            let client = launcher(fake.clone(), config()).await;
+            let previous = db.create_version(version(region, 1)).await.unwrap();
+            let (left, right) = tokio::join!(
+                db.publish_version(version(region, 2), Some(previous)),
+                db.publish_version(version(region, 2), Some(previous))
+            );
+            assert_ne!(left.unwrap().is_some(), right.unwrap().is_some());
+            assert!(db.claim_torappu_job(&[Cn]).await.unwrap().is_none());
+            let request = db.claim_torappu_job(&[region]).await.unwrap().unwrap();
+            assert!(db.claim_torappu_job(&[region]).await.unwrap().is_none());
+            let name = client.submit_queued(&db, &request).await.unwrap().unwrap();
+            assert_eq!(name, "ak-asset-job");
+            let job = fake.job.lock().unwrap().clone().unwrap();
+            let container = &job["spec"]["template"]["spec"]["containers"][0];
+            assert!(container.get("command").is_none());
+            assert_eq!(
+                container["args"],
+                json!([
+                    "client-2",
+                    "res-2",
+                    "--region",
+                    region.code(),
+                    "-c",
+                    "client-1",
+                    "-r",
+                    "res-1"
+                ])
+            );
+
+            // Recover a lost create response without running the extraction twice.
+            sqlx::query!(
+                "UPDATE torappu_jobs SET retry_at = now() WHERE id = $1",
+                request.id
+            )
+            .execute(db.pool())
+            .await
+            .unwrap();
+            dispatch(&db, &client, &[region]).await.unwrap();
+            assert_eq!(fake.current_uid(), Some(json!("uid-0")));
+            assert!(fake.deletes.lock().unwrap().is_empty());
+            assert_eq!(
+                sqlx::query_scalar!("SELECT count(*) FROM torappu_jobs")
+                    .fetch_one(db.pool())
+                    .await
+                    .unwrap(),
+                Some(0)
+            );
+        }
+    }
+
+    async fn enqueue(db: &Database, region: Region) {
+        let previous = db.create_version(version(region, 1)).await.unwrap();
+        db.publish_version(version(region, 2), Some(previous))
+            .await
+            .unwrap();
+    }
+
+    /// Simulate a worker stopping after Kubernetes accepts the Job.
+    async fn submit_without_ack(db: &Database, client: &KubernetesClient, region: Region) {
+        enqueue(db, region).await;
+        let request = db.claim_torappu_job(&[region]).await.unwrap().unwrap();
+        assert!(client.submit_queued(db, &request).await.unwrap().is_some());
+    }
+
+    async fn expire_leases(db: &Database) {
+        sqlx::query!("UPDATE torappu_jobs SET retry_at = now()")
+            .execute(db.pool())
+            .await
+            .unwrap();
+    }
+
+    #[sqlx::test]
+    async fn manual_launch_recovers_a_lost_queue_acknowledgement(pool: sqlx::PgPool) {
+        let db = Database::from_test_pool(pool);
+        let fake = Arc::new(FakeJobs::default());
+        let client = launcher(fake.clone(), config()).await;
+        submit_without_ack(&db, &client, Region::Jp).await;
+        fake.finish("Complete");
+        launch_with_queue(&client, &db).await.unwrap();
+        fake.finish("Complete");
+
+        expire_leases(&db).await;
+        dispatch(&db, &client, &[Region::Jp]).await.unwrap();
+        assert_eq!(fake.current_uid(), Some(json!("uid-1")));
+        assert_eq!(fake.deletes.lock().unwrap().len(), 1);
+    }
+
+    #[sqlx::test]
+    async fn reclaimed_request_cannot_replace_a_later_manual_job(pool: sqlx::PgPool) {
+        let db = Database::from_test_pool(pool);
+        let fake = Arc::new(FakeJobs::default());
+        let client = launcher(fake.clone(), config()).await;
+        submit_without_ack(&db, &client, Region::Jp).await;
+        fake.finish("Failed");
+        expire_leases(&db).await;
+        let retry = db.claim_torappu_job(&[Region::Jp]).await.unwrap().unwrap();
+
+        launch_with_queue(&client, &db).await.unwrap();
+        fake.finish("Complete");
+        assert!(client.submit_queued(&db, &retry).await.unwrap().is_none());
+        assert_eq!(fake.current_uid(), Some(json!("uid-1")));
+        assert_eq!(fake.deletes.lock().unwrap().len(), 1);
+
+        // The retry may also see an empty slot between deletion and creation.
+        *fake.job.lock().unwrap() = None;
+        assert!(client.submit_queued(&db, &retry).await.unwrap().is_none());
+        assert!(fake.current_uid().is_none());
+    }
+
+    #[sqlx::test]
+    async fn replacing_a_job_from_a_paused_region_preserves_other_requests(pool: sqlx::PgPool) {
+        use Region::{Cn, En, Jp};
+        let db = Database::from_test_pool(pool);
+        let fake = Arc::new(FakeJobs::default());
+        let client = launcher(fake.clone(), config()).await;
+        submit_without_ack(&db, &client, Jp).await;
+        fake.finish("Complete");
+        enqueue(&db, Cn).await;
+        enqueue(&db, En).await;
+
+        dispatch(&db, &client, &[Cn]).await.unwrap();
+        assert_eq!(fake.current_uid(), Some(json!("uid-1")));
+        expire_leases(&db).await;
+        let next = db.claim_torappu_job(&[Jp, Cn, En]).await.unwrap().unwrap();
+        assert_eq!(next.region, En);
+    }
+
+    #[tokio::test]
+    async fn failed_acknowledgement_keeps_the_finished_job() {
+        let mut old = finished_job("old");
+        old["metadata"]["annotations"] = json!({QUEUE_ID: sqlx::types::Uuid::nil().to_string()});
+        let fake = FakeJobs::with_job(old);
+        let client = launcher(fake.clone(), config()).await;
+        assert!(matches!(
+            launch(&client).await,
+            Err(AppError::ExternalService(_))
+        ));
+        assert_eq!(fake.current_uid(), Some(json!("old")));
+        assert!(fake.deletes.lock().unwrap().is_empty());
+    }
+
+    #[sqlx::test]
+    async fn queued_android_jobs_wait_for_the_shared_slot(pool: sqlx::PgPool) {
+        use Region::{Cn, Jp};
+        let db = Database::from_test_pool(pool);
+        let fake = FakeJobs::with_job(job_json("manual", &json!([])));
+        let client = launcher(fake.clone(), config()).await;
+        let regions = [Cn, Jp];
+        for region in regions {
+            enqueue(&db, region).await;
+        }
+        dispatch(&db, &client, &regions).await.unwrap();
+        assert_eq!(fake.current_uid(), Some(json!("manual")));
+        assert!(db.claim_torappu_job(&regions).await.unwrap().is_none());
+
+        *fake.job.lock().unwrap() = Some(finished_job("manual"));
+        expire_leases(&db).await;
+        dispatch(&db, &client, &regions).await.unwrap();
+        let android = fake.job.lock().unwrap().clone().unwrap();
+        let container = &android["spec"]["template"]["spec"]["containers"][0];
+        assert!(container.get("command").is_none());
+        assert_eq!(
+            container["args"],
+            json!(["client-2", "res-2", "-c", "client-1", "-r", "res-1"])
+        );
+        dispatch(&db, &client, &regions).await.unwrap();
+        assert_eq!(fake.current_uid(), Some(json!("uid-0")));
+
+        *fake.job.lock().unwrap() = Some(finished_job("uid-0"));
+        expire_leases(&db).await;
+        dispatch(&db, &client, &regions).await.unwrap();
+        let jp = fake.job.lock().unwrap().clone().unwrap();
+        assert_eq!(
+            jp["spec"]["template"]["spec"]["containers"][0]["args"][3],
+            "JP"
+        );
+        assert!(db.claim_torappu_job(&regions).await.unwrap().is_none());
     }
 
     #[tokio::test]

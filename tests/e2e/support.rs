@@ -314,6 +314,7 @@ impl TestEnv {
         let database = connect_database().await;
         database
             .create_version(VersionRow {
+                region: ak_asset_storage::config::Region::Cn,
                 id: None,
                 res: version.res_version.clone(),
                 client: version.client_version.clone(),
@@ -416,17 +417,31 @@ impl TestEnv {
         let stdout = String::from_utf8(output.stdout).unwrap();
 
         let database = connect_database().await;
-        let bundles = all_bundles(&database, &all_bundles_filter()).await;
+        // The default bundle search is scoped to CN. Check every region's
+        // archived objects against the actual bucket keys instead.
+        let hashes = sqlx::query_scalar!("SELECT hash FROM files")
+            .fetch_all(database.pool())
+            .await
+            .unwrap();
+        let objects: HashSet<_> = stdout
+            .lines()
+            .filter_map(|line| line.split_whitespace().last())
+            .collect();
+        for hash in hashes {
+            let key = format!("{}/{}/{}", &hash[..2], &hash[2..4], &hash[4..]);
+            assert!(objects.contains(key.as_str()), "missing S3 object {key}");
+        }
+    }
 
-        let unique_hashes: HashSet<String> =
-            bundles.into_iter().map(|bundle| bundle.file_hash).collect();
-
-        assert!(
-            stdout.lines().count() >= unique_hashes.len(),
-            "expected at least {} S3 objects, got {}\n{stdout}",
-            unique_hashes.len(),
-            stdout.lines().count()
-        );
+    pub fn created_job_count(&self) -> usize {
+        self.fake_kube
+            .as_ref()
+            .unwrap()
+            .state
+            .created_jobs
+            .lock()
+            .unwrap()
+            .len()
     }
 
     /// Waits for the worker to create the launch Job (`K8S_JOB_NAME`) on the
@@ -828,7 +843,7 @@ pub async fn wait_for_asset_mapping_status(
     timeout: Duration,
 ) -> TestResult<()> {
     wait_for(timeout, Duration::from_secs(1), || async {
-        match database.get_version_by_res(res_version).await {
+        match database.get_version_by_res(ak_asset_storage::config::Region::Cn, res_version).await {
             Ok(Some(version)) => version.asset_mapping_status == expected_status,
             Ok(None) | Err(_) => false,
         }
@@ -1134,12 +1149,21 @@ pub fn spawn_worker(
     kubeconfig: Option<&StdPath>,
     poll_interval_seconds: u64,
 ) -> Child {
+    spawn_worker_with_concurrency(config_path, kubeconfig, poll_interval_seconds, 1)
+}
+
+pub fn spawn_worker_with_concurrency(
+    config_path: &StdPath,
+    kubeconfig: Option<&StdPath>,
+    poll_interval_seconds: u64,
+    concurrent: usize,
+) -> Child {
     let mut cmd = build_binary_command();
     cmd.arg("worker")
         .arg("-c")
         .arg(config_path)
         .arg("--concurrent")
-        .arg("1")
+        .arg(concurrent.to_string())
         .arg("--poll-interval-seconds")
         .arg(poll_interval_seconds.to_string())
         // Fixtures are written in one go, so the production 10 s / 30 s watch
@@ -1160,7 +1184,7 @@ pub fn spawn_worker(
         .unwrap()
 }
 
-fn build_binary_command() -> Command {
+pub(super) fn build_binary_command() -> Command {
     let mut cmd = Command::new(binary_path());
     cmd.arg("--worker-threads").arg("1").kill_on_drop(true);
     // The config file is the single source of secrets under test; ambient

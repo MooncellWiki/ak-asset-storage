@@ -4,9 +4,9 @@
 
 ## 功能概览
 
-- **Android 热更追踪与归档**：定时轮询官服版本接口，按内容哈希去重将 AssetBundle 归档至 S3 对象存储，并按资源版本时间顺序维护版本记录。
+- **Android 热更追踪与归档**：按区服轮询 Android 资源版本，将热更清单里的全部 AssetBundle 归档至 S3，按内容哈希跨服去重。
 - **PC 客户端归档（可选）**：独立追踪国服、台服、韩服、日服和英文服的 PC 客户端版本与安装文件清单，按文件校验值去重归档原始文件，支持跨版本对比和历史文件下载。
-- **自动触发解包**：检测到新版本后通过 Kubernetes Job 拉起 [Torappu](https://github.com/MooncellWiki/torappu) 执行差分解包，并监听解包目录自动导入资源清单、物品需求与剧情资源索引。
+- **自动触发解包**：同服已有上一版时，新 Android 资源版本会触发 [Torappu](https://github.com/MooncellWiki/torappu) 差分解包。国服解包目录里的资源清单、物品需求与剧情资源索引会自动导入。
 - **Web 界面与只读接口**：内置基于 [PRTS Design](https://mooncellwiki.github.io/prts-design/) 的前端页面，提供版本列表、变更对比、资源清单、文件预览、剧情资源检索与 PC 客户端归档浏览；同时暴露 REST API（附 `/api/v1/scalar` 交互文档）和可选的 MCP 只读接口。
 
 ## 文档导航
@@ -75,6 +75,20 @@ docker buildx build --build-context frontend=dist .
 | `ak-asset-storage import-story-usage`                      | 手动导入剧情资源引用索引                                                  |
 | `ak-asset-storage version`                                 | 输出当前版本与构建提交号                                                  |
 
+### 手动选服
+
+Android 命令接受 `CN`、`TW`、`KR`、`JP`、`EN`，大小写均可。
+
+```bash
+ak-asset-storage worker --region JP,KR
+ak-asset-storage seed --region JP --csv-path versions.csv
+ak-asset-storage import-manifest --region JP --res-version "$res"
+```
+
+- `worker` 默认读取 `ak.regions`。指定 `--region` 会在本次运行中覆盖 Android 轮询、下载和解包队列的区服范围。`--region JP --region KR` 与 `--region JP,KR` 等效。PC 归档和目录监听保持原配置。
+- `seed` 和 `import-manifest` 每次选择一个区服，默认 CN，无需事先将该服加入 `ak.regions`。CSV 每行写 `resVersion,clientVersion`，不带表头。补录只归档 AB，不触发解包。
+- `import-launcher-manifest` 支持 `--region CN` 和 `--region TW`，适用于历史 `game_files` 清单。参数必须与文件中声明的区服一致。
+
 ## 配置说明
 
 应用使用 TOML 配置文件，完整字段见 [example.toml](example.toml)。
@@ -97,11 +111,35 @@ docker buildx build --build-context frontend=dist .
 ### 核心配置要点
 
 - **`[server]`**：`host` 用于拼接对外下载链接（如 MCP 返回的文件地址）。生产环境应设为对外提供 `/storage`、`/assets`、`/gamedata` 的公网地址；本地使用 `just dev` 时会默认指向 Vite 代理端口 `http://localhost:25173`。
-- **`[ak]`**：官服 Android 配置与热更包地址。`GET /api/v1/version` 按完整 `resVersion`（以 `YY-MM-DD-HH-MM-SS` 开头）从小到大排序返回，末尾即最新版本；如需补录历史版本，参见 [补录历史 Android 资源版本](DEVELOPMENT.md#补录历史-android-资源版本)。
+- **`[ak]`**：Android 区服与上游地址。`GET /api/v1/version` 按完整 `resVersion`（以 `YY-MM-DD-HH-MM-SS` 开头）从小到大排序返回，末尾即最新版本；如需补录历史版本，参见 [补录历史 Android 资源版本](DEVELOPMENT.md#补录历史-android-资源版本)。
 - **`[torappu]`**：配置解包结果目录 `asset_base_path`（其下应包含 `raw/` 与 `gamedata/`）、手动解包接口鉴权令牌 `token`，以及基于 `plocate` 的文件搜索索引。
 - **`[torappu.kubernetes]`（可选）**：启用后，检测到新版本会自动在集群中拉起非 root 的 Torappu 解包 Job。集群凭据按 `$KUBECONFIG` → `~/.kube/config` → Pod ServiceAccount 顺序解析；集群部署请参考 [deploy/k3s/rbac.yaml](deploy/k3s/rbac.yaml) 创建独立的 `ak-asset-extractor` 无权限账号，并在集群侧配置准入策略限制允许的镜像、挂载路径与安全上下文。
 
+### Android 热更归档
+
+默认只追踪国服。要开启五服归档，在现有 `[ak]` 下加入 `regions`，保留国服的两个地址。
+
+```toml
+[ak]
+regions = [
+  "CN",
+  "TW",
+  "KR",
+  "JP",
+  "EN"
+]
+conf_url = "https://ak-conf.hypergryph.com/config/prod/official/Android"
+asset_url = "https://ak.hycdn.cn/assetbundle/official/Android/assets"
+```
+
+- 每服独立轮询，按区服和 `resVersion` 判重。首次入库只归档 AB。以后每次发现新资源版本，worker 归档全部 `abInfos`，同时按配置提交解包任务。未变化的文件复用同服已完成版本里的记录。所有区服共用 `worker --concurrent` 个下载名额。
+- 解包需要配置 `[torappu.kubernetes]` 并使用支持 [分服解包](https://github.com/MooncellWiki/torappu/pull/146) 的镜像。各服共用原 Job 名称和镜像入口。国服保留完整任务，外服默认执行 GameData、StoryArchive 和 LevelArchive。详见[自动调度](DEVELOPMENT.md#自动调度)。
+- `[launcher]` 只控制 PC 客户端归档。邮件通知、前端版本列表和清单自动监听仍针对国服。
+- 上线时先迁移数据库并升级 server 和 worker，再启用外服。已有 Android 记录自动归入 CN。首次归档会下载每个新增区服的完整清单所列资源，请预留带宽和存储空间。
+
 ### 资源包查询
+
+`GET /api/v1/version?region=JP` 和 `GET /api/v1/bundle/history?region=JP&path=完整路径` 可按区服查询，省略 `region` 时返回国服数据。拿到版本 ID 后，通过 `GET /api/v1/version/{id}/files` 获取该版本的完整 AB 列表。跨版本的 `/api/v1/bundle` 搜索默认限定国服，传入 `version` 时按指定版本查询。
 
 版本对比页通过 `GET /api/v1/bundle/history?path=完整路径` 查询历次变化。接口按资源版本从新到旧返回首次出现和每次内容变化，连续相同的内容只保留最早一条。资源包移动后，页面分别查询新旧路径。
 
@@ -137,7 +175,7 @@ download_timeout_seconds = 900
 - **去重与存储路径**：文件校验通过后，原始字节流上传至对象存储的 `launcher/blobs/<前2位>/<次2位>/<后60位>`（按文件 SHA-256 分片），与 Android 的 ZIP 归档互不干扰。网关将 `/storage/launcher/blobs/...` 路由到对应对象前缀即可通过前端和 MCP 直接下载。
 - **磁盘与对象存储注意**：下载过程会流式写入临时文件并校验，请确保 `TMPDIR` 所在分区能容纳 `concurrency × 最大单文件体积`；建议为存储桶配置生命周期规则，定期清理进程异常中断遗留的分片上传碎片。
 - **失败重试与恢复**：单文件归档失败会按退避间隔重试最多 `max_retries` 次；遇到新版本再次包含该文件或重启 `worker` 时会重新排队尝试，也会自动改试同一内容的其他已知版本源路径。
-- **补录国服和台服历史版本**：台服元数据需指定 `"region": "TW"`，省略时默认为 CN。支持传入 `.meta.json`（含 `version`、`client_version`、`file_path`、`game_files_md5`，可选本地密文 `game_files_path`）批量补录，已导入的版本会自动跳过：
+- **补录国服和台服历史版本**：台服可传 `--region TW` 或在元数据中指定 `"region": "TW"`，两处均省略时默认为 CN。支持传入 `.meta.json`（含 `version`、`client_version`、`file_path`、`game_files_md5`，可选本地密文 `game_files_path`）批量补录，已导入的版本会自动跳过：
 
   ```bash
   ak-asset-storage import-launcher-manifest -c config.toml \

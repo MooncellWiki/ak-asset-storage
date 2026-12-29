@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE torappu_jobs SET retry_at = now()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "ec083445108c17f9f5bd671ce08684e0df5501b69b8bb80686cd148810a36632"
+}

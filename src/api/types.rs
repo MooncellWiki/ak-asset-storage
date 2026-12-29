@@ -1,5 +1,6 @@
 use crate::{
     api::utils::escape_like,
+    config::Region,
     database::{bundle::BundleFilter, row::StoryResourceType},
 };
 use serde::Deserialize;
@@ -101,9 +102,17 @@ pub struct ManifestDetailQuery {
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
+pub struct VersionListQuery {
+    /// Android region (CN by default).
+    pub region: Option<Region>,
+}
+
+#[derive(Debug, Deserialize, IntoParams)]
 pub struct BundleHistoryQuery {
     /// Exact bundle path, including any directory components.
     pub path: String,
+    /// Android region (CN by default).
+    pub region: Option<Region>,
 }
 
 #[derive(Debug, Deserialize, IntoParams)]

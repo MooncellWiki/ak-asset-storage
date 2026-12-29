@@ -1,5 +1,6 @@
 use crate::{
     AppError, AppResult,
+    config::Region,
     database::{Database, model::BundleDetails, row::BundleRow},
 };
 use sqlx::{query, query_as};
@@ -111,7 +112,11 @@ WHERE
     /// Walk the exact path oldest first, reversing the listing's ID tie-break.
     /// A file ID identifies one hash. Keep the start of each run, including
     /// a return to previously used content.
-    pub async fn bundle_history(&self, path: &str) -> AppResult<Vec<BundleDetails>> {
+    pub async fn bundle_history(
+        &self,
+        region: Region,
+        path: &str,
+    ) -> AppResult<Vec<BundleDetails>> {
         let mut rows = query_as!(
             BundleDetails,
             r#"
@@ -121,10 +126,11 @@ WHERE
             FROM bundles b
             JOIN versions v ON v.id = b.version
             JOIN files f ON f.id = b.file
-            WHERE b.path = $1
+            WHERE b.path = $1 AND v.region = $2
             ORDER BY v.res COLLATE "C", b.id DESC
             "#,
-            path
+            path,
+            region.code()
         )
         .fetch_all(self.pool())
         .await
@@ -217,7 +223,8 @@ WHERE
                 ORDER BY path, id LIMIT $5
             ) END) AS id
             FROM versions v
-            WHERE $2 IS NULL OR v.res COLLATE "C" <= (SELECT res FROM versions WHERE id = $2)
+            WHERE v.region = 'CN'
+              AND ($2 IS NULL OR v.res COLLATE "C" <= (SELECT res FROM versions WHERE id = $2))
             ORDER BY v.res COLLATE "C" DESC
             LIMIT $5
             "#,
@@ -259,7 +266,7 @@ WHERE
             ) END) AS id
             FROM versions v
             WHERE EXISTS (SELECT FROM target)
-              AND ($4::int IS NULL OR v.id = $4)
+              AND (($4::int IS NULL AND v.region = 'CN') OR v.id = $4)
               AND ($5 IS NULL OR v.res COLLATE "C" <= (SELECT res FROM versions WHERE id = $5))
             ORDER BY v.res COLLATE "C" DESC
             LIMIT $8

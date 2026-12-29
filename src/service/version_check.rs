@@ -1,10 +1,11 @@
 use crate::{
-    AppResult,
+    AppError, AppResult,
+    config::Region,
     database::{
         Database,
         row::{AssetMappingStatus, VersionRow},
     },
-    external::{ak_api::AkApi, kubernetes::KubernetesClient, notification::NotificationClient},
+    external::{ak_api::AkApi, notification::NotificationClient},
     service::types::{HotUpdateList, RemoteVersion},
 };
 use tracing::{error, info, instrument};
@@ -14,7 +15,7 @@ pub struct VersionCheckService {
     pub database: Database,
     pub ak_api: AkApi,
     pub notification: NotificationClient,
-    pub kubernetes: Option<KubernetesClient>,
+    pub schedule_extraction: bool,
 }
 
 impl VersionCheckService {
@@ -38,73 +39,66 @@ impl VersionCheckService {
         self.check_and_save(remote).await
     }
 
-    #[allow(clippy::cognitive_complexity)]
     pub async fn check_and_save(&self, remote: RemoteVersion) -> AppResult<bool> {
-        let exists = self
+        let region = self.ak_api.region();
+        if self
             .database
-            .is_client_and_res_exist(&remote.client_version, &remote.res_version)
-            .await?;
-
-        if exists {
+            .has_resource_version(region, &remote.res_version)
+            .await?
+        {
             info!("no change, skip");
             return Ok(false);
         }
 
-        let prev = self.database.get_latest_version().await?;
-        if let Some(prev) = &prev {
-            self.notification
-                .notify_update(
-                    &prev.client,
-                    &prev.res,
-                    &remote.client_version,
-                    &remote.res_version,
-                )
-                .await;
-        } else {
-            self.notification
-                .notify_update("", "", &remote.client_version, &remote.res_version)
-                .await;
-        }
-
         let hot_update_list = self.ak_api.get_hot_update_list(&remote.res_version).await?;
-        HotUpdateList::new(&hot_update_list)?;
-        let RemoteVersion {
-            res_version,
-            client_version,
-        } = &remote;
+        let version_id = HotUpdateList::new(&hot_update_list)?.version_id;
+        // Older CN manifests may omit versionId. Never publish a different
+        // resource version from the one the Android endpoint advertised.
+        if version_id
+            .as_deref()
+            .map_or(region != Region::Cn, |id| id != remote.res_version)
+        {
+            return Err(AppError::ExternalService(anyhow::anyhow!(
+                "{} expected hot update list for {}, got {version_id:?}",
+                region.code(),
+                remote.res_version
+            )));
+        }
+        let prev = self.database.latest_version_in(region).await?;
         let version = VersionRow {
             id: None,
-            res: res_version.clone(),
-            client: client_version.clone(),
+            region,
+            res: remote.res_version.clone(),
+            client: remote.client_version.clone(),
             hot_update_list,
             is_ready: false,
             asset_mapping_status: AssetMappingStatus::Pending,
         };
 
-        self.database.create_version(version).await?;
-        info!("new version created and ready for download");
-
-        if let Some(kubernetes) = &self.kubernetes
-            && let Some(prev) = &prev
+        let extract_from = prev
+            .as_ref()
+            .filter(|_| self.schedule_extraction)
+            .and_then(|v| v.id);
+        if self
+            .database
+            .publish_version(version, extract_from)
+            .await?
+            .is_none()
         {
-            info!("Attempting to launch Kubernetes Job for new version");
-            match kubernetes
-                .launch_container(
-                    client_version,
-                    res_version,
-                    Some((&prev.client, &prev.res)),
-                    None,
-                    None,
-                )
-                .await
-            {
-                Ok(job_name) => {
-                    info!("Kubernetes Job launched successfully: {job_name}");
-                }
-                Err(err) => error!("Failed to launch Kubernetes Job: {err}"),
-            }
+            return Ok(false);
         }
-
+        let (old_client, old_res) = prev
+            .as_ref()
+            .map_or(("", ""), |v| (v.client.as_str(), v.res.as_str()));
+        self.notification
+            .notify_update(
+                old_client,
+                old_res,
+                &remote.client_version,
+                &remote.res_version,
+            )
+            .await;
+        info!("new version created and ready for download");
         Ok(true)
     }
 }
