@@ -138,8 +138,18 @@ impl AssetDownloadService {
         // the in-flight futures could release a lock while its PUT is pending.
         let stop = self.archive.shutdown.child_token();
         let downloads = stream::iter(hot_update_list.ab_infos())
-            .then(|info| async move { (info, self.archive.slots.acquire().await) })
-            .take_until(stop.cancelled())
+            .scan((), |(), info| {
+                // Drop the queued acquire immediately, even if a permit was
+                // just assigned to it. Other regions can use it as we drain.
+                let cancelled = stop.cancelled();
+                async move {
+                    tokio::select! {
+                        biased;
+                        () = cancelled => None,
+                        permit = self.archive.slots.acquire() => Some((info, permit)),
+                    }
+                }
+            })
             .map(|(info, permit)| {
                 let reusable_file_id = baseline
                     .get(&info.name)
@@ -295,7 +305,7 @@ fn bundle_content(bytes: &[u8]) -> AppResult<Vec<u8>> {
 mod tests {
     use super::{AndroidArchive, AssetDownloadService, bundle_content};
     use crate::{
-        config::{AppSettings, Region, S3Config},
+        config::{AkApiConfig, AppSettings, Region, S3Config},
         database::{
             Database,
             row::{AssetMappingStatus, VersionRow},
@@ -307,8 +317,10 @@ mod tests {
         Router,
         body::Bytes,
         http::{StatusCode, header},
-        routing::put,
+        routing::{get, put},
     };
+    use md5::{Digest, Md5};
+    use serde_json::json;
     use sha256::digest;
     use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
     use std::{
@@ -357,6 +369,55 @@ mod tests {
             with_virtual_hosted_style_request: false,
         })
         .unwrap()
+    }
+
+    // Each test bundle contains its own name as the payload.
+    async fn pending_download(
+        shared: Arc<AndroidArchive>,
+        region: Region,
+        names: &[&str],
+        missing: Option<&str>,
+    ) -> (AssetDownloadService, i32) {
+        let mut cdn = Router::new();
+        let mut entries = Vec::new();
+        for &name in names {
+            let zip = archive(&[(name, name.as_bytes())], CompressionMethod::Deflated);
+            entries.push(json!({
+                "name": format!("{name}.ab"), "hash": "test",
+                "md5": hex::encode(Md5::digest(name.as_bytes())),
+                "abSize": name.len(), "totalSize": zip.len(),
+            }));
+            if Some(name) != missing {
+                cdn = cdn.route(&format!("/v1/{name}.dat"), get(move || async move { zip }));
+            }
+        }
+        let id = shared
+            .database
+            .create_version(VersionRow {
+                id: None,
+                region,
+                res: "v1".into(),
+                client: "1.0".into(),
+                is_ready: false,
+                asset_mapping_status: AssetMappingStatus::Pending,
+                hot_update_list: json!({ "abInfos": entries }).to_string(),
+            })
+            .await
+            .unwrap();
+        let mut settings: AppSettings = toml::from_str(include_str!("../../example.toml")).unwrap();
+        settings.ak.endpoints.insert(
+            region,
+            AkApiConfig {
+                conf_url: String::new(),
+                asset_url: serve(cdn).await,
+            },
+        );
+        let service = AssetDownloadService {
+            archive: shared,
+            ak_api: AkApi::for_region(&settings.ak, region).unwrap(),
+            notification: NotificationClient::Empty,
+        };
+        (service, id)
     }
 
     fn encodings() -> (ABInfo, Vec<u8>, Vec<u8>) {
@@ -470,29 +531,57 @@ mod tests {
     }
 
     #[sqlx::test]
-    async fn shutdown_drains_the_current_put_and_leaves_the_version_pending(pool: sqlx::PgPool) {
+    async fn failed_region_releases_the_free_slot_before_its_last_put_finishes(pool: sqlx::PgPool) {
         let database = Database::from_test_pool(pool);
-        let id = database
-            .create_version(VersionRow {
-                id: None,
-                region: Region::Cn,
-                res: "26-05-27-13-32-37_d44f28".into(),
-                client: "2.7.41".into(),
-                is_ready: false,
-                asset_mapping_status: AssetMappingStatus::Pending,
-                hot_update_list: include_str!(
-                    "../../e2e/fixtures/upstream/26-05-27-13-32-37_d44f28/hot_update_list.json"
-                )
-                .into(),
-            })
-            .await
-            .unwrap();
-        let mut settings: AppSettings = toml::from_str(include_str!("../../example.toml")).unwrap();
-        settings.ak.cn.asset_url = serve(
-            Router::new()
-                .fallback_service(tower_http::services::ServeDir::new("e2e/fixtures/upstream")),
+        let started = CancellationToken::new();
+        let release = CancellationToken::new();
+        let signal = started.clone();
+        let gate = release.clone();
+        let storage = mock_storage(Router::new().fallback(put(move || {
+            let signal = signal.clone();
+            let gate = gate.clone();
+            async move {
+                if !signal.is_cancelled() {
+                    signal.cancel();
+                    gate.cancelled().await;
+                }
+                [(header::ETAG, "test")]
+            }
+        })))
+        .await;
+        let shared = Arc::new(AndroidArchive::new(database.clone(), storage, 2));
+        // CN takes both slots and queues a third bundle. The missing bundle
+        // returns 404 while the slow one must finish saving its progress.
+        let (cn, cn_id) = pending_download(
+            shared.clone(),
+            Region::Cn,
+            &["slow", "missing", "queued"],
+            Some("missing"),
         )
         .await;
+        let (jp, jp_id) = pending_download(shared, Region::Jp, &["other"], None).await;
+
+        let jp_while_cn_drains = async {
+            started.cancelled().await;
+            assert!(jp.perform_download().await.unwrap());
+            let version = database.get_version_by_id(jp_id).await.unwrap().unwrap();
+            assert!(version.is_ready);
+            release.cancel();
+        };
+        let (cn_result, ()) = timeout(Duration::from_secs(5), async {
+            tokio::join!(cn.perform_download(), jp_while_cn_drains)
+        })
+        .await
+        .expect("JP was blocked by the cancelled CN download");
+        assert!(cn_result.is_err());
+        let bundles = database.query_bundles_by_version_id(cn_id).await.unwrap();
+        assert_eq!(bundles.len(), 1);
+        assert_eq!(bundles[0].path, "slow.ab");
+    }
+
+    #[sqlx::test]
+    async fn shutdown_drains_the_current_put_and_leaves_the_version_pending(pool: sqlx::PgPool) {
+        let database = Database::from_test_pool(pool);
         let stop = CancellationToken::new();
         let signal = stop.clone();
         let storage = mock_storage(Router::new().fallback(put(move || {
@@ -502,11 +591,8 @@ mod tests {
         .await;
         let mut archive = AndroidArchive::new(database.clone(), storage, 1);
         archive.shutdown = stop;
-        let download = AssetDownloadService {
-            archive: archive.into(),
-            ak_api: AkApi::for_region(&settings.ak, Region::Cn).unwrap(),
-            notification: NotificationClient::Empty,
-        };
+        let (download, id) =
+            pending_download(archive.into(), Region::Cn, &["first", "second"], None).await;
         download.perform_download().await.unwrap();
         assert_eq!(
             database
