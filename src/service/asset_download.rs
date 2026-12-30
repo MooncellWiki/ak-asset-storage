@@ -26,9 +26,8 @@ pub struct AndroidArchive {
     database: Database,
     storage: S3Storage,
     slots: Semaphore,
-    // Each stripe remembers only unresolved conflicts, so a failed GET or
-    // size correction cannot turn into an unchecked cache hit on retry.
-    uploads: [Mutex<HashSet<String>>; 256],
+    // Each stripe remembers any uploads whose file rows still need verification.
+    uploads: [Mutex<HashSet<[u8; 32]>>; 256],
     pub(crate) shutdown: CancellationToken,
 }
 
@@ -49,35 +48,38 @@ impl AndroidArchive {
     }
 
     async fn ensure_file(&self, info: &ABInfo, bytes: &[u8]) -> AppResult<i32> {
-        let digest = {
+        let digest: [u8; 32] = {
             let content = bundle_content(bytes)?;
             info.verify_content(&content)
                 .map_err(AppError::ExternalService)?;
-            Sha256::digest(content)
+            Sha256::digest(content).into()
         };
         let sha = hex::encode(digest);
 
         // Same content can have different ZIP sizes. Serialize the lookup,
         // PUT and publication by digest, without holding a DB connection
         // across the PUT. Unrelated hashes sharing a stripe only wait.
-        let mut conflicts = self.uploads[usize::from(digest[0])].lock().await;
+        let mut unverified = self.uploads[usize::from(digest[0])].lock().await;
         let path = format!("/{}/{}/{}", &sha[..2], &sha[2..4], &sha[4..]);
-        if !conflicts.contains(&sha) {
-            if let Some(id) = self.database.file_id_by_hash(&sha).await? {
+        if let Some(id) = self.database.file_id_by_hash(&sha).await? {
+            if !unverified.contains(&digest) {
                 return Ok(id);
             }
+        } else {
+            // An older INSERT can commit even if our replacement PUT succeeds
+            // and our INSERT times out before PostgreSQL reports the conflict.
+            unverified.insert(digest);
             if let Some(id) = self.upload_and_publish(&path, &sha, bytes).await? {
+                unverified.remove(&digest);
                 return Ok(id);
             }
-            // A previous INSERT may have committed after losing its client.
-            warn!(%sha, "Checking Android object after conflicting file publication");
-            conflicts.insert(sha.clone());
         }
 
+        warn!(%sha, "Verifying Android object after uncertain file publication");
         let stored_size = self.verified_size(&path, &sha).await?;
         let id = self.database.update_file_size(&sha, stored_size).await?;
-        conflicts.remove(&sha);
-        drop(conflicts);
+        unverified.remove(&digest);
+        drop(unverified);
         Ok(id)
     }
 
@@ -125,11 +127,13 @@ pub struct AssetDownloadService {
 impl AssetDownloadService {
     #[instrument(name = "service.asset_download", skip(self))]
     pub async fn perform_download(&self) -> AppResult<bool> {
-        let version = self
-            .archive
-            .database
-            .get_oldest_unready_version(self.ak_api.region())
-            .await?;
+        // Only reads before bundle admission can be dropped on shutdown.
+        let database = &self.archive.database;
+        let version = tokio::select! {
+            biased;
+            () = self.archive.shutdown.cancelled() => return Ok(false),
+            version = database.get_oldest_unready_version(self.ak_api.region()) => version?,
+        };
         if let Some(version) = version {
             info!("start sync {}-{}", version.res, version.client);
             self.sync_version(&version).await?;
@@ -161,7 +165,11 @@ impl AssetDownloadService {
                 "downloading bundles whose meta is not an integer without trusting their MD5"
             );
         }
-        let baseline = self.load_download_baseline(&version.res).await?;
+        let baseline = tokio::select! {
+            biased;
+            () = self.archive.shutdown.cancelled() => return Ok(()),
+            baseline = self.load_download_baseline(&version.res) => baseline?,
+        };
 
         // Stop admitting bundles on the first failure or shutdown. Dropping
         // the in-flight futures could release a lock while its PUT is pending.
@@ -541,23 +549,30 @@ mod tests {
         assert_eq!(usize::try_from(size).unwrap(), body.len());
     }
 
+    async fn uncommitted_file(
+        database: &Database,
+        zip: &[u8],
+    ) -> (sqlx::Transaction<'static, sqlx::Postgres>, i32) {
+        let mut tx = database.pool().begin().await.unwrap();
+        let id = sqlx::query_scalar!(
+            "INSERT INTO files (hash, size) VALUES ($1, $2) RETURNING id",
+            content_hash(zip),
+            i32::try_from(zip.len()).unwrap(),
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        (tx, id)
+    }
+
     async fn conflicting_download(
         database: &Database,
         readback: MethodRouter,
     ) -> (AssetDownloadService, i32, i32) {
         let old = archive(&[("old", b"same")], CompressionMethod::Stored);
-
         // A previous INSERT lost its acknowledgement. Commit it after the
         // worker's lookup, while the replacement PUT is still in progress.
-        let mut tx = database.pool().begin().await.unwrap();
-        let earlier_id = sqlx::query_scalar!(
-            "INSERT INTO files (hash, size) VALUES ($1, $2) RETURNING id",
-            content_hash(&old),
-            i32::try_from(old.len()).unwrap(),
-        )
-        .fetch_one(&mut *tx)
-        .await
-        .unwrap();
+        let (tx, earlier_id) = uncommitted_file(database, &old).await;
         let tx = Arc::new(Mutex::new(Some(tx)));
         let storage = mock_storage(Router::new().fallback(readback.put(move || {
             let tx = tx.clone();
@@ -570,6 +585,49 @@ mod tests {
         let shared = Arc::new(AndroidArchive::new(database.clone(), storage, 1));
         let (download, version) = pending_download(shared, Region::Jp, &["same"], None).await;
         (download, version, earlier_id)
+    }
+
+    #[sqlx::test]
+    async fn retry_reconciles_a_late_commit_after_publication_times_out(
+        options: PgPoolOptions,
+        connect: PgConnectOptions,
+    ) {
+        let pool = options
+            .connect_with(connect.options([("lock_timeout", "100ms")]))
+            .await
+            .unwrap();
+        let database = Database::from_test_pool(pool);
+        let (info, replacement, old) = encodings();
+        // The unique key is locked, but the row is invisible during lookup.
+        let (tx, earlier_id) = uncommitted_file(&database, &old).await;
+        let (sent, mut puts) = mpsc::unbounded_channel();
+        let storage = mock_storage(Router::new().fallback(
+            readbacks([None, Some(replacement.clone())]).put(move |body: Bytes| {
+                sent.send(body).unwrap();
+                async { [(header::ETAG, "test")] }
+            }),
+        ))
+        .await;
+        let archive = AndroidArchive::new(database.clone(), storage, 1);
+
+        let error = archive.ensure_file(&info, &replacement).await.unwrap_err();
+        assert!(
+            format!("{error:?}").contains("Failed to publish Android file"),
+            "{error:?}"
+        );
+        assert_eq!(puts.try_recv().unwrap(), replacement);
+        tx.commit().await.unwrap();
+
+        // Even a retry with the old encoding must verify what the PUT stored.
+        // The first GET fails. The second must correct the size in place.
+        assert!(archive.ensure_file(&info, &old).await.is_err());
+        assert_eq!(archive.ensure_file(&info, &old).await.unwrap(), earlier_id);
+        assert!(puts.try_recv().is_err(), "retry overwrote the stored ZIP");
+        let size = sqlx::query_scalar!("SELECT size FROM files WHERE id = $1", earlier_id)
+            .fetch_one(database.pool())
+            .await
+            .unwrap();
+        assert_eq!(usize::try_from(size).unwrap(), replacement.len());
     }
 
     #[sqlx::test]
@@ -695,6 +753,39 @@ mod tests {
         let bundles = database.query_bundles_by_version_id(cn_id).await.unwrap();
         assert_eq!(bundles.len(), 1);
         assert_eq!(bundles[0].path, "slow.ab");
+    }
+
+    #[sqlx::test]
+    async fn shutdown_cancels_blocked_queue_and_baseline_queries(
+        options: PgPoolOptions,
+        connect: PgConnectOptions,
+    ) {
+        let pool = options
+            .max_connections(1)
+            .connect_with(connect)
+            .await
+            .unwrap();
+        let database = Database::from_test_pool(pool);
+        let storage = mock_storage(Router::new()).await;
+        let shared = Arc::new(AndroidArchive::new(database.clone(), storage, 1));
+        let (download, id) = pending_download(shared.clone(), Region::Jp, &["queued"], None).await;
+        let version = database.get_version_by_id(id).await.unwrap().unwrap();
+
+        // Hold the only connection. One call is waiting for the next version,
+        // the other has a version but cannot read its baseline yet.
+        let _busy = database.pool().acquire().await.unwrap();
+        let lookup = download.perform_download();
+        let sync = download.sync_version(&version);
+        tokio::pin!(lookup, sync);
+        assert!(futures::poll!(&mut lookup).is_pending());
+        assert!(futures::poll!(&mut sync).is_pending());
+        shared.shutdown.cancel();
+        timeout(Duration::from_secs(1), async {
+            assert!(!lookup.await.unwrap());
+            sync.await.unwrap();
+        })
+        .await
+        .expect("a read before bundle admission blocked shutdown");
     }
 
     #[sqlx::test]
