@@ -11,6 +11,39 @@ async fn seed_two_versions_then_query_real_server() {
 
     env.run_seed().await;
 
+    let database = support::connect_database().await;
+    let pending = database.query_versions().await.unwrap();
+    assert_eq!(pending.len(), env.fixture.versions.len());
+    assert!(
+        pending.iter().all(|v| !v.is_ready),
+        "seed must leave AB downloads to the worker"
+    );
+    for version in &pending {
+        assert!(
+            database
+                .query_bundles_by_version_id(version.id)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+    let mut worker = support::spawn_worker(env.config_path(), None, 120);
+    support::wait_for(
+        Duration::from_secs(20),
+        Duration::from_millis(100),
+        || async {
+            database
+                .query_versions()
+                .await
+                .unwrap()
+                .iter()
+                .all(|v| v.is_ready)
+        },
+    )
+    .await
+    .unwrap();
+    worker.kill().await.unwrap();
+
     let (status, version_list): (_, Vec<VersionSummary>) = env.get_json("/api/v1/version").await;
     assert_eq!(status, axum::http::StatusCode::OK);
     assert_eq!(version_list.len(), env.fixture.versions.len());
@@ -89,11 +122,10 @@ async fn worker_archives_a_manually_inserted_version_in_release_order() {
     let older = &env.fixture.versions[0];
     let newer = &env.fixture.versions[1];
 
-    let mut worker = support::spawn_worker(env.config_path(), None, 1);
+    let mut worker = support::spawn_worker(env.config_path(), None, 120);
     support::wait_for_ready_version(&database, Duration::from_mins(1))
         .await
         .unwrap();
-    worker.kill().await.unwrap();
     let (_, first_page): (_, BundleListResponse) =
         env.get_json("/api/v1/bundle?path=.ab&limit=2").await;
 
@@ -107,10 +139,9 @@ async fn worker_archives_a_manually_inserted_version_in_release_order() {
     .fetch_one(database.pool())
     .await
     .unwrap();
-    // The upstream still reports the version already archived. Startup alone must drain the queue.
-    let mut worker = support::spawn_worker(env.config_path(), None, 1);
+    // No restart or upstream poll can wake the idle worker before this deadline.
     support::wait_for(
-        Duration::from_mins(1),
+        Duration::from_secs(20),
         Duration::from_millis(100),
         || async {
             database

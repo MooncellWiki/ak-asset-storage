@@ -6,7 +6,7 @@ use ak_asset_storage::{
         row::{AssetMappingStatus, VersionRow},
     },
     external::{ak_api::AkApi, notification::NotificationClient, s3::S3Storage},
-    service::asset_download::AssetDownloadService,
+    service::asset_download::{AndroidArchive, AssetDownloadService},
 };
 use md5::{Digest, Md5};
 use serde_json::{Value, json};
@@ -64,17 +64,21 @@ async fn download_service(
     env: &TestEnv,
     database: &Database,
     directory: PathBuf,
+    concurrent: usize,
 ) -> (AssetDownloadService, JoinHandle<()>) {
     let mut settings: AppSettings =
         toml::from_str(&fs::read_to_string(env.config_path()).unwrap()).unwrap();
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     settings.ak.cn.asset_url = format!("http://{}", listener.local_addr().unwrap());
     let download = AssetDownloadService {
-        database: database.clone(),
+        archive: AndroidArchive::new(
+            database.clone(),
+            S3Storage::new(&settings.s3).unwrap(),
+            concurrent,
+        )
+        .into(),
         ak_api: AkApi::for_region(&settings.ak, Region::Cn).unwrap(),
         notification: NotificationClient::Empty,
-        storage: S3Storage::new(&settings.s3).unwrap(),
-        concurrent: AssetDownloadService::download_slots(1),
     };
     let cdn_task = tokio::spawn(async move {
         axum::serve(
@@ -142,7 +146,9 @@ async fn reuses_unchanged_bundle_before_download_and_retries_missing_assets() {
     for &(name, bytes) in &new_assets[1..3] {
         write_asset(&new_dir, name, bytes);
     }
-    let (download, cdn_task) = download_service(&env, &database, cdn).await;
+    // All four paths are in flight when new.ab fails. The other three must
+    // finish and save their progress before the error reaches the caller.
+    let (download, cdn_task) = download_service(&env, &database, cdn, 4).await;
 
     assert!(download.perform_download().await.unwrap());
     let old_files = bundle_file_ids(&database, old_id).await;
@@ -201,7 +207,7 @@ async fn rejects_downloads_that_do_not_match_the_manifest() {
     fs::create_dir_all(&dir).unwrap();
     write_asset(&dir, "full.ab", b"fulL");
     write_asset(&dir, "anon.ab", b"anon!");
-    let (download, cdn_task) = download_service(&env, &database, cdn).await;
+    let (download, cdn_task) = download_service(&env, &database, cdn, 1).await;
 
     let error = download.perform_download().await.unwrap_err();
     assert!(format!("{error:?}").contains("full.ab"), "{error:?}");
@@ -448,10 +454,9 @@ async fn cli_region_scopes_backfill_manifest_and_worker_to_jp() {
         cmd
     };
 
-    // Historical imports never enqueue extraction, even for the second version.
-    // Report a failed download to the caller, then resume on the next invocation.
+    // A missing list fails the import but leaves earlier rows committed.
     let csv = env.runtime_dir().join("jp.csv");
-    fs::write(&csv, format!("{OLD},1.0.0\r\n{CURRENT},2.0.0\r\n")).unwrap();
+    fs::write(&csv, format!("{OLD},1.0.0\r\nmissing,2.0.0\r\n")).unwrap();
     let seed = || {
         let mut cmd = command("seed");
         cmd.arg("--csv-path").arg(&csv);
@@ -460,11 +465,21 @@ async fn cli_region_scopes_backfill_manifest_and_worker_to_jp() {
     let failed = seed().output().await.unwrap();
     assert!(!failed.status.success());
     assert!(String::from_utf8_lossy(&failed.stderr).contains("404 Not Found"));
+    assert_eq!(db.query_region_versions(Region::Jp).await.unwrap().len(), 1);
+
+    // JP is disabled and CURRENT has no AB on the CDN. Neither condition
+    // prevents importing the lists or makes seed start a download.
+    fs::write(&csv, format!("{OLD},1.0.0\r\n{CURRENT},2.0.0\r\n")).unwrap();
+    let imported = seed().output().await.unwrap();
+    assert!(imported.status.success());
+    let summary = String::from_utf8_lossy(&imported.stdout);
+    assert!(summary.contains("1 imported, 1 already present"));
+    assert!(summary.contains("/api/v1/version?region=JP"));
+    assert!(String::from_utf8_lossy(&imported.stderr).contains("ak.regions"));
     let versions = db.query_region_versions(Region::Jp).await.unwrap();
     assert_eq!(versions.len(), 2);
-    assert!(versions[0].is_ready && !versions[1].is_ready);
-    write_asset(&cdn.join(CURRENT), "jp.ab", CURRENT.as_bytes());
-    assert!(seed().status().await.unwrap().success());
+    assert!(versions.iter().all(|v| !v.is_ready));
+    assert!(bundle_file_ids(&db, versions[0].id).await.is_empty());
     assert_eq!(
         sqlx::query_scalar!("SELECT count(*) FROM torappu_jobs")
             .fetch_one(db.pool())
@@ -472,6 +487,35 @@ async fn cli_region_scopes_backfill_manifest_and_worker_to_jp() {
             .unwrap(),
         Some(0)
     );
+    // The override must reach Android polling, downloads and the Torappu
+    // queue. Only the new online version should trigger extraction.
+    write_asset(&cdn.join(CURRENT), "jp.ab", CURRENT.as_bytes());
+    let mut worker = command("worker")
+        .env("KUBECONFIG", env.kubeconfig().unwrap())
+        .spawn()
+        .unwrap();
+    let job = env
+        .wait_for_created_job(Duration::from_secs(20))
+        .await
+        .unwrap();
+    assert_eq!(
+        job.args,
+        [
+            "3.0.0", NEXT, "--region", "JP", "-c", "2.0.0", "-r", CURRENT
+        ]
+    );
+    support::wait_for(
+        Duration::from_secs(20),
+        Duration::from_millis(100),
+        || async {
+            let jp = db.query_region_versions(Region::Jp).await.unwrap();
+            jp.len() == 3 && jp.iter().all(|v| v.is_ready)
+        },
+    )
+    .await
+    .unwrap();
+    worker.kill().await.unwrap();
+    assert_eq!(env.created_job_count(), 1);
     let jp_id = versions[1].id;
     assert!(db.get_version_by_id(jp_id).await.unwrap().unwrap().is_ready);
     assert!(bundle_file_ids(&db, jp_id).await.contains_key("jp.ab"));
@@ -505,22 +549,6 @@ async fn cli_region_scopes_backfill_manifest_and_worker_to_jp() {
     assert_eq!(mapping.bundle_path, "jp.ab");
     assert!(mapping.bundle_size.is_some());
 
-    // The override must reach both Android polling and the Torappu queue.
-    let mut worker = command("worker")
-        .env("KUBECONFIG", env.kubeconfig().unwrap())
-        .spawn()
-        .unwrap();
-    let job = env
-        .wait_for_created_job(Duration::from_secs(20))
-        .await
-        .unwrap();
-    assert_eq!(
-        job.args,
-        [
-            "3.0.0", NEXT, "--region", "JP", "-c", "2.0.0", "-r", CURRENT
-        ]
-    );
-    worker.kill().await.unwrap();
     let cn = db.get_version_by_id(cn_id).await.unwrap().unwrap();
     assert!(!cn.is_ready);
     assert_eq!(cn.asset_mapping_status, AssetMappingStatus::Pending);

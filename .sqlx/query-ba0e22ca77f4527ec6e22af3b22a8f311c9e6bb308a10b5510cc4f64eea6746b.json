@@ -1,23 +1,22 @@
 {
   "db_name": "PostgreSQL",
-  "query": "INSERT INTO files (hash, size) VALUES ($1, $2)\n             ON CONFLICT (hash) DO NOTHING RETURNING id",
+  "query": "SELECT size FROM files WHERE id = $1",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
-        "name": "id",
+        "name": "size",
         "type_info": "Int4",
         "origin": {
           "Table": {
             "table": "files",
-            "name": "id"
+            "name": "size"
           }
         }
       }
     ],
     "parameters": {
       "Left": [
-        "Bpchar",
         "Int4"
       ]
     },
@@ -25,5 +24,5 @@
       false
     ]
   },
-  "hash": "126043b6fa5bc7588abc402a04f0973244ec2c5a7864e3dbe9ba2d9394fb6145"
+  "hash": "ba0e22ca77f4527ec6e22af3b22a8f311c9e6bb308a10b5510cc4f64eea6746b"
 }

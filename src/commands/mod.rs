@@ -59,8 +59,10 @@ pub enum Commands {
             value_delimiter = ','
         )]
         regions: Vec<Region>,
+        /// Maximum simultaneous Android bundle downloads across all regions (0 for unlimited).
         #[arg(long, default_value = "5")]
         concurrent: usize,
+        /// Seconds between upstream version checks. The archive queue is scanned independently.
         #[arg(long, default_value = "120")]
         poll_interval_seconds: u64,
         /// Seconds between scans of the watched gamedata, manifest and item demand files
@@ -71,6 +73,7 @@ pub enum Commands {
         #[arg(long, default_value = "30")]
         watch_debounce_seconds: u64,
     },
+    /// Import historical Android versions and hot update lists. The worker downloads ABs later.
     Seed {
         #[arg(short, long, default_value = "config.toml")]
         config: String,
@@ -79,8 +82,6 @@ pub enum Commands {
         region: Region,
         #[arg(long)]
         csv_path: PathBuf,
-        #[arg(long, default_value = "5")]
-        concurrent: usize,
     },
     ImportManifest {
         #[arg(short, long, default_value = "config.toml")]
@@ -173,10 +174,9 @@ pub async fn run(cli: Cli) -> Result<()> {
             config,
             region,
             csv_path,
-            concurrent,
         } => {
             let (settings, _sentry) = init(&config)?;
-            seed::execute(settings.as_ref(), region, &csv_path, concurrent)
+            seed::execute(settings.as_ref(), region, &csv_path)
                 .await
                 .map_err(anyhow::Error::from)
         }
@@ -242,6 +242,15 @@ mod tests {
             selected(&["--region", "jp,KR", "--region", "JP,eN"]),
             [Region::Jp, Region::Kr, Region::En]
         );
+    }
+
+    #[test]
+    fn download_concurrency_belongs_to_worker_only() {
+        assert!(
+            Cli::try_parse_from(["ak", "seed", "--csv-path", "v.csv", "--concurrent", "2"])
+                .is_err()
+        );
+        assert!(Cli::try_parse_from(["ak", "worker", "--concurrent", "2"]).is_ok());
     }
 
     #[test]

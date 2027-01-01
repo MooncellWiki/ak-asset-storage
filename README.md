@@ -86,7 +86,8 @@ ak-asset-storage import-manifest --region JP --res-version "$res"
 ```
 
 - `worker` 默认读取 `ak.regions`。指定 `--region` 会在本次运行中覆盖 Android 轮询、下载和解包队列的区服范围。`--region JP --region KR` 与 `--region JP,KR` 等效。PC 归档和目录监听保持原配置。
-- `seed` 和 `import-manifest` 每次选择一个区服，默认 CN，无需事先将该服加入 `ak.regions`。CSV 每行写 `resVersion,clientVersion`，不带表头。补录只归档 AB，不触发解包。
+- `seed` 和 `import-manifest` 每次选择一个区服，默认 CN，无需事先将该服加入 `ak.regions`。CSV 每行写 `resVersion,clientVersion`，不带表头。
+- `seed` 只导入历史版本和热更清单，不触发解包。命令成功后，由启用了该服的 `worker` 在后台归档 AB。通过 `GET /api/v1/version?region=JP` 查看各版本的 `isReady`。旧脚本请移除 `seed --concurrent`。
 - `import-launcher-manifest` 支持 `--region CN` 和 `--region TW`，适用于历史 `game_files` 清单。参数必须与文件中声明的区服一致。
 
 ## 配置说明
@@ -133,6 +134,7 @@ asset_url = "https://ak.hycdn.cn/assetbundle/official/Android/assets"
 ```
 
 - 每服独立轮询，按区服和 `resVersion` 判重。首次入库只归档 AB。以后每次发现新资源版本，worker 归档全部 `abInfos`，同时按配置提交解包任务。未变化的文件复用同服已完成版本里的记录。所有区服共用 `worker --concurrent` 个下载名额。
+- 同一套数据库和对象存储只运行一个 worker。各服在进程内按解压内容的 SHA-256 协调上传。升级前先结束仍在下载的旧版 `seed`，避免多个进程同时写入同一对象。
 - 解包需要配置 `[torappu.kubernetes]` 并使用支持 [分服解包](https://github.com/MooncellWiki/torappu/pull/146) 的镜像。各服共用原 Job 名称和镜像入口。国服保留完整任务，外服默认执行 GameData、StoryArchive 和 LevelArchive。详见[自动调度](DEVELOPMENT.md#自动调度)。
 - `[launcher]` 只控制 PC 客户端归档。邮件通知、前端版本列表和清单自动监听仍针对国服。
 - 上线时先迁移数据库并升级 server 和 worker，再启用外服。已有 Android 记录自动归入 CN。首次归档会下载每个新增区服的完整清单所列资源，请预留带宽和存储空间。

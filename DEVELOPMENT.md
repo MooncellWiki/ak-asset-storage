@@ -103,8 +103,13 @@ Job 会把 `tmp/asset` 挂载到容器内的 `/app/storage`（`STORAGE_DIR=/app/
 按 `ak.regions` 分别轮询 Android 的 `version` 接口，默认仅 CN。台服使用 GRYPHLINE 配置服务和独立的资源 CDN，韩、日、英服使用各自的 Yostar 地址。可通过 `[ak.endpoints.JP]` 等配置覆盖单服的 `conf_url` 和 `asset_url`。PC 启动器配置、清单变更和补录均不影响 Android 调度。
 
 1. 每服首次发现资源版本时，worker 保存热更清单并归档全部 AB。重复的 `resVersion` 直接跳过，单独变动客户端版本不会触发解包。
-2. 从该服第二个资源版本开始，若配置了 `[torappu.kubernetes]`，新版本和引用同服上一版的 `torappu_jobs` 记录在一个事务中提交。下载和解包各自推进。移除某一区服会暂停该服轮询、下载和待提交的解包请求，重新启用后恢复。各服的 `seed` 和手动补录都不会入队。
-3. worker 每 5 秒检查队列，按版本入库顺序向同一个 `job_name` 提交任务。自动和手动任务共用该名称。遇到正在运行的 Job 时等待 15 秒，提交失败或 worker 中断后可在 2 分钟租约到期后重试。Kubernetes 接受任务后出队，已启动的 Job 执行失败不会自动重新入队。
+2. 从该服第二个资源版本开始，若配置了 `[torappu.kubernetes]`，新版本和引用同服上一版的 `torappu_jobs` 记录在一个事务中提交。下载和解包各自推进。移除某一区服会暂停该服轮询、下载和待提交的解包请求，重新启用后恢复。各服的 `seed` 和手动补录都不会创建解包任务。
+3. worker 启动时立即查询各服最早的 `is_ready = false` 版本，每服串行归档，完成一版立即查下一版。查空后等 5 秒再查，独立于上游轮询间隔 `--poll-interval-seconds`。各服共用 `worker --concurrent` 个 AB 下载名额，默认 5，设为 0 时不限并发。
+4. worker 每 5 秒检查解包队列，按版本入库顺序向同一个 `job_name` 提交任务。自动和手动任务共用该名称。遇到正在运行的 Job 时等待 15 秒，提交失败或 worker 中断后可在 2 分钟租约到期后重试。Kubernetes 接受任务后出队，已启动的 Job 执行失败不会自动重新入队。
+
+所有区服共用一个 worker 进程。单个 AB 失败时，该服立即取消排队中的下载，其他区服可以使用空出的名额。已开始的下载会继续保存进度。
+
+不同区服可能各自下载同一份 AB，worker 校验并计算解压内容的 SHA-256 后，按哈希加锁并检查 `files`。已归档的文件直接复用。新文件上传确认后才写入实际 ZIP 的大小，等待上传时不占用数据库连接。若 PUT 报错，只有回读对象并核对解压内容的哈希成功才能补记。正常停机会等待在途 AB 完成，强制终止或多个 worker 并行写入时，进程锁无法防止迟到的 PUT 覆盖同一键。
 
 镜像入口保持 `torappu run`。国服沿用原参数，外服附加 `--region` 并传入已入库的版本对。例如日服任务等价于以下命令。
 
@@ -152,7 +157,11 @@ printf '%s,%s\n' "$res" "$client" > jp.csv
 ak-asset-storage seed -c config.toml --region JP --csv-path jp.csv
 ```
 
-`seed` 会下载该服所有待完成版本，包括此前中断的下载。下载失败时命令返回非零退出码，补齐源文件后可重新执行。外服清单中的 `versionId` 必须与 CSV 的资源版本一致。
+`seed` 先校验整个 CSV，再逐行获取并保存热更清单，跳过已入库的版本。外服清单中的 `versionId` 必须与 CSV 的资源版本一致。读取、校验或入库失败时命令返回非零退出码，已提交的行保留，可重新执行。
+
+**退出码 0 仅表示版本和清单已入库或已存在。** 下载由 worker 负责。旧脚本请移除 `seed --concurrent`，需要等待归档完成时，查询 `GET /api/v1/version?region=JP` 并检查 CSV 中每个 `resVersion` 对应的 `isReady`。缺包时检查 worker 日志。
+
+可以先补录未启用的区服。确认现有 worker 的 `ak.regions` 或本次运行的 `--region` 包含该服后才会开始归档。`--region` 会替换配置列表，也会开启该服的线上轮询和解包队列处理。请只补录历史版本，抢先导入正在发布的版本会让线上轮询跳过该版的自动解包。
 
 若已有解包生成的 `resource_manifest_idx.json`，可执行 `ak-asset-storage import-manifest --region JP --res-version "$res"` 导入映射。该命令按区服和资源版本查找记录。相对于 `torappu.asset_base_path`，日服清单位于 `gamedata/JP/<res>/`，国服沿用 `gamedata/<res>/`。两个命令省略区服时均默认 CN。
 
@@ -195,7 +204,7 @@ RETURNING id, res;
 SQL
 ```
 
-3. `worker` 启动时会按资源版本名从旧到新处理所有 `is_ready = false` 的版本；若希望立即开始下载而不用等待下次线上新版触发，重启 `worker` 即可（生产集群执行 `kubectl -n ak-asset-storage rollout restart deployment/worker`）。
+3. 已启用国服的 worker 会在下次扫描时发现新记录，无需重启。
 4. 可通过以下查询检查版本排序与归档状态：
 
 ```sql

@@ -2,13 +2,8 @@ use crate::{
     AppError, AppResult,
     config::{AppSettings, Region},
     database::Database,
-    external::{
-        ak_api::AkApi, gamedata::is_version_name, notification::NotificationClient, s3::S3Storage,
-    },
-    service::{
-        asset_download::AssetDownloadService, types::RemoteVersion,
-        version_check::VersionCheckService,
-    },
+    external::{ak_api::AkApi, gamedata::is_version_name, notification::NotificationClient},
+    service::{types::RemoteVersion, version_check::VersionCheckService},
 };
 use std::{fs, path::Path};
 use tracing::info;
@@ -36,43 +31,35 @@ fn parse_versions(content: &str) -> AppResult<Vec<RemoteVersion>> {
         .collect()
 }
 
-pub async fn execute(
-    settings: &AppSettings,
-    region: Region,
-    csv_path: &Path,
-    concurrent: usize,
-) -> AppResult<()> {
+pub async fn execute(settings: &AppSettings, region: Region, csv_path: &Path) -> AppResult<()> {
     info!(region = region.code(), path = %csv_path.display(), "Seeding Android versions");
     let versions = parse_versions(&fs::read_to_string(csv_path)?)?;
-    let database = Database::connect(&settings.database).await?;
-    let ak_api = AkApi::for_region(&settings.ak, region)?;
-    let storage = S3Storage::new(&settings.s3)?;
-    let notification = NotificationClient::for_region(settings.mailer.as_ref(), region)?;
     let version_check = VersionCheckService {
-        database: database.clone(),
-        ak_api: ak_api.clone(),
-        notification: notification.clone(),
+        database: Database::connect(&settings.database).await?,
+        ak_api: AkApi::for_region(&settings.ak, region)?,
+        notification: NotificationClient::for_region(settings.mailer.as_ref(), region)?,
         schedule_extraction: false,
     };
-    let download = AssetDownloadService {
-        database,
-        ak_api,
-        notification,
-        storage,
-        concurrent: AssetDownloadService::download_slots(concurrent),
-    };
 
+    let total = versions.len();
+    let mut inserted = 0;
     for remote in versions {
-        info!(
-            "Inserting new version: {}-{}",
-            remote.client_version, remote.res_version
-        );
-        version_check.check_and_save(remote).await?;
+        if version_check.check_and_save(remote).await? {
+            inserted += 1;
+        }
     }
 
-    while download.perform_download().await? {}
-
-    info!("Database seeding completed.");
+    let code = region.code();
+    println!(
+        "{code} Android versions — {inserted} imported, {} already present. \
+         The worker archives bundles asynchronously. Check isReady at /api/v1/version?region={code}",
+        total - inserted
+    );
+    if !settings.ak.regions.contains(&region) {
+        eprintln!(
+            "{code} is absent from ak.regions in this config. Downloads wait until the worker includes {code}."
+        );
+    }
     Ok(())
 }
 
