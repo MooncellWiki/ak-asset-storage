@@ -73,6 +73,10 @@ impl SecureDir {
         self.open()?.open_file(path)
     }
 
+    pub fn read_link(&self, path: &Path) -> io::Result<PathBuf> {
+        self.open()?.dir.read_link(relative_path(path)?)
+    }
+
     pub fn metadata(&self, path: &Path) -> io::Result<AssetMetadata> {
         self.open()?.metadata(path)
     }

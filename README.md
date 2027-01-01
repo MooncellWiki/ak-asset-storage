@@ -136,7 +136,8 @@ asset_url = "https://ak.hycdn.cn/assetbundle/official/Android/assets"
 - 每服独立轮询，按区服和 `resVersion` 判重。首次入库只归档 AB。以后每次发现新资源版本，worker 归档全部 `abInfos`，同时按配置提交解包任务。未变化的文件复用同服已完成版本里的记录。所有区服共用 `worker --concurrent` 个下载名额。
 - 同一套数据库和对象存储只运行一个 worker。各服在进程内按解压内容的 SHA-256 协调上传。升级前先结束仍在下载的旧版 `seed`，避免多个进程同时写入同一对象。
 - 解包需要配置 `[torappu.kubernetes]` 并使用支持 [分服解包](https://github.com/MooncellWiki/torappu/pull/146) 的镜像。各服共用原 Job 名称和镜像入口。国服保留完整任务，外服默认执行 GameData、StoryArchive 和 LevelArchive。详见[自动调度](DEVELOPMENT.md#自动调度)。
-- `[launcher]` 只控制 PC 客户端归档。邮件通知、前端版本列表和清单自动监听仍针对国服。
+- `[launcher]` 只控制 PC 客户端归档。邮件通知、首页版本列表和清单自动监听仍针对国服。
+- 在「文件 → 数据表」中先选区服，再选版本。切换区服会打开目标服的 `latest`，并保留当前文件或目录的相对路径。例如，国服的 `gamedata/latest/excel/` 切到日服后为 `gamedata/JP/latest/excel/`。文件搜索限定在当前区服和版本内。
 - 上线时先迁移数据库并升级 server 和 worker，再启用外服。已有 Android 记录自动归入 CN。首次归档会下载每个新增区服的完整清单所列资源，请预留带宽和存储空间。
 
 ### 资源包查询

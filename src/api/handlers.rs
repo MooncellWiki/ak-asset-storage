@@ -478,7 +478,9 @@ const fn search_prefix_message(error: SearchPrefixError) -> &'static str {
         SearchPrefixError::NotRelative => {
             "prefix must be a relative path such as raw/ or gamedata/<res_version>/ without . or .. segments"
         }
-        SearchPrefixError::LatestUnlinked => "gamedata/latest does not link to a version",
+        SearchPrefixError::LatestUnlinked => {
+            "the requested gamedata latest alias does not link to a version"
+        }
     }
 }
 

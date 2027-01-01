@@ -1,3 +1,5 @@
+import { parseAssetPath } from "./assetPath";
+
 /** Story pages of prts.wiki, found through its `story` Cargo table. */
 const API = "https://prts.wiki/api.php";
 const PAGE = "https://prts.wiki/w/";
@@ -58,7 +60,8 @@ export async function loadStoryPages(
   return pages;
 }
 
-/** The script a gamedata file holds: `gamedata/<version>/story/<script>.txt` */
+/** Script paths are relative to the selected gamedata version. */
 export function storyScript(path: string): string | undefined {
-  return /^gamedata\/[^/]+\/story\/(.+)\.txt$/u.exec(path)?.[1];
+  const { region, relative } = parseAssetPath(path);
+  return region ? /^story\/(.+)\.txt$/u.exec(relative)?.[1] : undefined;
 }

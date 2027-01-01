@@ -18,12 +18,20 @@
         数据表
       </button>
     </div>
-    <VersionSelect
-      v-if="area === 'gamedata'"
-      v-model="versionModel"
-      :options="versionOptions"
-      label="版本"
-    />
+    <template v-if="area === 'gamedata'">
+      <AkSelect
+        v-model="region"
+        class="files-select"
+        size="sm"
+        :options="regions"
+        label="区服"
+      />
+      <VersionSelect
+        v-model="versionModel"
+        :options="versionOptions"
+        label="版本"
+      />
+    </template>
     <template #end>
       <AkSearch
         v-model="keyword"
@@ -184,6 +192,7 @@ import {
 import { refDebounced } from "@vueuse/core";
 import { computed, ref, shallowRef, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
+import { gamedataPath, LATEST, parseAssetPath } from "~/common/assetPath";
 import { client } from "~/common/client";
 import { useGamedataDirs } from "~/common/gamedata";
 import {
@@ -218,30 +227,20 @@ import type { TreeNode } from "~/components/tree/model";
 
 const route = useRoute();
 const router = useRouter();
-const gamedataDirs = useGamedataDirs();
 
-const LATEST = "latest";
-
-// ── location: ?path=raw/… or ?path=gamedata/<version>/… ──
-const path = computed(() => {
-  const p =
+// ── location: ?path=raw/… or ?path=gamedata/[<region>/]<version>/… ──
+const location = computed(() =>
+  parseAssetPath(
     typeof route.query.path === "string"
       ? route.query.path.replace(/^\/+|\/+$/gu, "")
-      : "";
-  if (p === "gamedata") return `gamedata/${LATEST}`;
-  return p === "raw" || p.startsWith("raw/") || p.startsWith("gamedata/")
-    ? p
-    : "raw";
-});
-const area = computed(() =>
-  path.value.startsWith("gamedata/") ? "gamedata" : "raw",
+      : "",
+  ),
 );
-const gamedataVersion = computed(() =>
-  area.value === "gamedata" ? path.value.split("/")[1]! : undefined,
-);
-/** The tree root: `raw` or `gamedata/<version>` */
-const root = computed(() =>
-  area.value === "gamedata" ? `gamedata/${gamedataVersion.value}` : "raw",
+const area = computed(() => (location.value.region ? "gamedata" : "raw"));
+const root = computed(() => location.value.root);
+const relativePath = computed(() => location.value.relative);
+const path = computed(() =>
+  relativePath.value ? `${root.value}/${relativePath.value}` : root.value,
 );
 const title = computed(() => path.value.split("/").at(-1) ?? "文件");
 
@@ -254,19 +253,22 @@ function go(p: string) {
   void router.push(linkFor({ path: p }));
 }
 function switchArea(to: "raw" | "gamedata") {
-  if (to !== area.value) go(to === "raw" ? "raw" : `gamedata/${LATEST}`);
+  if (to !== area.value) go(to === "raw" ? "raw" : gamedataPath("CN"));
 }
+// Release timelines vary by region. Keep the relative path and reset to latest.
+const region = computed({
+  get: () => location.value.region ?? "CN",
+  set: (value) => go(gamedataPath(value, LATEST, relativePath.value)),
+});
+const { regions, versions } = useGamedataDirs(region);
 const versionOptions = computed(() => [
   { label: "latest（最新）", value: LATEST },
-  ...gamedataDirs.value.map((d) => ({ label: d, value: d })),
+  ...versions.value.map((d) => ({ label: d, value: d })),
 ]);
 const versionModel = computed({
-  get: () => gamedataVersion.value ?? null,
+  get: () => location.value.version ?? null,
   set: (v) => {
-    if (v == null) return;
-    // Stay at the same place inside the version, so tables compare across versions.
-    const rest = path.value.split("/").slice(2).join("/");
-    go(rest ? `gamedata/${v}/${rest}` : `gamedata/${v}`);
+    if (v != null) go(gamedataPath(region.value, v, relativePath.value));
   },
 });
 
@@ -349,7 +351,7 @@ watch(
 
 const segments = computed<PathSegment[]>(() => {
   const parts = path.value.split("/");
-  const first = area.value === "gamedata" ? 2 : 1;
+  const first = root.value.split("/").length;
   return parts.slice(first - 1).map((label, i) => ({
     label,
     to: linkFor({ path: parts.slice(0, first + i).join("/") }),
@@ -441,16 +443,10 @@ watch([q, root], async ([text, r]) => {
     if (seq === searchSeq) searchError.value = "无法连接到搜索服务";
   }
 });
-/**
- * Result path inside the current area. `gamedata/latest/` resolves to the
- * version it links to, so gamedata paths drop their version segment.
- */
+/** Search returns the concrete version even when browsing a latest alias. */
 function inArea(p: string): string | undefined {
-  if (area.value === "raw")
-    return p.startsWith("raw/") ? p.slice(4) : undefined;
-  return p.startsWith("gamedata/")
-    ? p.split("/").slice(2).join("/") || undefined
-    : undefined;
+  const result = parseAssetPath(p);
+  return result.region === location.value.region ? result.relative : undefined;
 }
 const resultTree = computed(() => {
   if (!results.value) return undefined;
@@ -461,9 +457,6 @@ const resultTree = computed(() => {
   return treeFromPaths(entries);
 });
 const searching = computed(() => keyword.value.trim() !== "");
-const relativePath = computed(() =>
-  path.value === root.value ? "" : path.value.slice(root.value.length + 1),
-);
 </script>
 
 <style scoped lang="scss">
